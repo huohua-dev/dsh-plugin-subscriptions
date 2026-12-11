@@ -192,16 +192,29 @@ Either way, restart `dsh web` afterwards so the new version loads.
 ## Use
 
 1. `dsh web`, open the printed URL.
-2. Settings → **Subscriptions**: click **Connect** on a provider. For Claude, credentials are imported instantly if you have run `claude` and logged in at least once; without them, Claude authorizes in the browser like the others. For Codex, Grok, and Antigravity, authorize in the opened browser tab; Copilot shows a GitHub device code to enter at `github.com/login/device`; Muse Code shows a code to confirm on the opened `auth.meta.com` page; if a browser flow can't complete (headless host), expand the manual fallback and paste the callback URL or code.
+2. Settings → **Subscriptions**: click **Connect** on a provider. For Claude, credentials are imported instantly if you have run `claude` and logged in at least once; without them, Claude authorizes in the browser like the others. For Codex, Grok, and Antigravity, authorize in the opened browser tab; Copilot shows a GitHub device code to enter at `github.com/login/device`; Muse Code shows a code to confirm on the opened `auth.meta.com` page; if a browser flow can't complete (headless host), expand the manual fallback and paste the callback URL or code. Claude can also take a ready-made token: see [Import a Claude token](#import-a-claude-token).
 3. In any session, open the model picker (`/model`) and choose a model under **ChatGPT (Codex)** / **Claude (Subscription)** / **Grok (Subscription)** / **GitHub Copilot** / **Google Antigravity** / **Muse Code (Meta)**.
 
 > **Note on Google Antigravity:** Antigravity is off by default even with saved accounts, due to account-suspension risk from private endpoints and upstream HTTP 429 rejections of DSH chat requests. Credentials and preferences are kept locally. You can opt in from **Settings → Subscriptions** after acknowledging the risk. Opting in does not guarantee that Google will accept model requests.
 
 Not logged in? The provider stays out of the picker, and requests fail with `MISSING_CREDENTIAL` pointing at the Settings page; nothing else breaks.
 
+### Import a Claude token
+
+If all you have is a `sk-ant-oat01-…` token — the long-lived one that `claude setup-token` prints, or one handed to you for a Claude subscription — use **Settings → Subscriptions → Claude → Import token** and paste it. The paste may be the bare token, a quoted one, `export CLAUDE_CODE_OAUTH_TOKEN=…`, or the whole `setup-token` output; the `sk-ant-oat…` token in it is used (one token per import: a paste holding several different ones is refused). The same token pasted into the manual fallback of a browser login (*Paste the callback URL, code, or token*) is imported too, and ends that browser attempt.
+
+A pasted token becomes an ordinary Claude account that joins the pool, with these differences:
+
+- **It cannot refresh.** `claude setup-token` tokens last about a year and have no refresh token, so the plugin never contacts the OAuth token endpoint for them. The card shows a **Token** badge instead of an expiry (the real expiry is unknown). When the token expires or is revoked, requests fail with Anthropic's own 401 message; log the account out and import a new token. The same goes for an ordinary short-lived access token copied out of Claude Code's credentials: it imports, but lapses within hours — use **Import Claude Code** or **Browser authorization** for those. A paste that holds an access token together with its refresh token is refused with that advice.
+- **No usage or e-mail.** A `setup-token` token carries `user:inference` only, so the profile and usage endpoints refuse it. The account is labelled with a masked handle (`sk-ant-oat01-…ab12`) and its usage section says why no quota is shown; pool routing treats it as an account with no quota information. A token that can read its profile (a regular login's access token) shows its e-mail and plan, and usage works for it as usual. A token whose check could not run (offline, behind a proxy) is kept with its scopes unknown: usage is simply tried, and a 403 from it reads as "no quota" rather than as an error.
+- **It is checked once, on import.** One `GET /api/oauth/profile` request tells a valid token (200, or a `permission_error` 403 when it lacks the profile scope, as `setup-token` tokens do) from a revoked or mistyped one: an `authentication_error` 401 is refused with its reason and nothing is stored. Any other answer — no network, a 5xx, a 401 or 403 of a kind it does not recognize — keeps the token, and the first request tells. If the token was cut in two by a terminal line break, only its first half is read and the check refuses it; paste the token on one line.
+- **It never replaces another login.** A pasted token is keyed by the token itself, so importing it again updates the same entry, and it never overwrites the e-mail-keyed, refreshable login of the same person.
+- **Keep your own copy.** `claude setup-token` cannot show a token again, and a plugin version from before this feature does not know pasted tokens: it drops them from `auth.json` the next time it writes that file.
+- **Other Anthropic keys are named, not misused.** An API key (`sk-ant-api…`), a refresh token (`sk-ant-ort…`) or a claude.ai session key (`sk-ant-sid…`) is refused with what to paste instead; they used to reach the OAuth code exchange and fail with an opaque `invalid_grant`.
+
 ### Multiple accounts
 
-Every provider accepts several accounts: once one is connected, the card grows an **Add account** button (Claude offers **Browser authorization** and **Import Claude Code** separately). Accounts are keyed by their identity (email / login) — re-logging the same account updates it in place, a different account appends. Browser authorization signs in whichever account the browser currently uses, so switch accounts there first (or use an incognito window with the manual code) to add a different one. The ★ default account serves the direct provider routes; pool routes use every account. A Claude account imported from Claude Code stays synced with the CLI's credential store; OAuth-added Claude accounts refresh standalone so several accounts never fight over the Keychain entry.
+Every provider accepts several accounts: once one is connected, the card grows an **Add account** button (Claude offers **Browser authorization**, **Import Claude Code** and **Import token** separately). Accounts are keyed by their identity (email / login) — re-logging the same account updates it in place, a different account appends. Browser authorization signs in whichever account the browser currently uses, so switch accounts there first (or use an incognito window with the manual code) to add a different one. The ★ default account serves the direct provider routes; pool routes use every account. A Claude account imported from Claude Code stays synced with the CLI's credential store; OAuth-added Claude accounts refresh standalone so several accounts never fight over the Keychain entry.
 
 ### Edit visible models, context windows, and tools
 
@@ -454,7 +467,7 @@ The workflow checks that the tag matches `package.json`, installs with the froze
 ## Layout
 
 - `src/index.ts` — plugin entry: config schema, adapter registration, auth-change re-announce, RPC wiring
-- `src/auth/` — PKCE/JWT helpers, token store, OAuth flow engine (temp loopback callback server), Claude Code credential reader (Keychain/file), `/subscriptions-auth` RPC channel
+- `src/auth/` — PKCE/JWT helpers, token store, OAuth flow engine (temp loopback callback server), Claude Code credential reader (Keychain/file), pasted Claude token parser, `/subscriptions-auth` RPC channel
 - `src/providers/` — per-provider OAuth constants/exchange/refresh + `LlmAdapter`s, multi-account token plumbing (`accounts.ts`), the pool (`pool.ts` + `pool-health.ts` / `pool-usage.ts` / `pool-family.ts`), and `rate-limit.ts` (reset-instant parsing + retry policy)
 - `src/translate/` — dsh `Message[]` ⟷ OpenAI Responses / Anthropic Messages / Antigravity wire formats, SSE → `StreamChunk`
 - `src/providers/codex-search.ts` — Codex provider for DSH's native `web_search` capability

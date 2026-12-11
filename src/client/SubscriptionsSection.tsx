@@ -55,6 +55,8 @@ export interface AccountStatus {
   account?: string
   expiresAt?: number
   plan?: string
+  /** A Claude account made from a pasted token: it cannot refresh and may not read usage. */
+  staticToken?: boolean
   isDefault: boolean
 }
 
@@ -308,6 +310,11 @@ const styles: Record<string, CSSProperties> = {
   manual: { fontSize: 13, lineHeight: '20px' },
   manualRow: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginTop: 8 },
   manualInput: { flex: '1 1 200px', minWidth: 0 },
+  tokenForm: {
+    display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4,
+    border: '0.5px solid var(--dsw-alias-border-l2)', borderRadius: 'var(--dsw-radius-lg, 16px)',
+    padding: '10px 12px', background: 'var(--dsw-alias-bg-layer-1)',
+  },
   proxyHint: {
     margin: 0, fontSize: 12, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)',
   },
@@ -609,6 +616,20 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
     codex: '', claude: '', grok: '', copilot: '', antigravity: '', muse: '',
   })
   /**
+   * Refusals of the paste box, kept apart from `errors`: the poll that runs for
+   * as long as the attempt is pending wipes every `errors` line within two
+   * seconds, and the paste box is exactly where the person is reading.
+   */
+  const [manualErrors, setManualErrors] = useState<Partial<Record<SubscriptionProvider, string>>>({})
+  const [manualBusy, setManualBusy] = useState<Partial<Record<SubscriptionProvider, boolean>>>({})
+  /** Providers with a paste in flight; a ref so a double click in one tick is still caught. */
+  const manualInflightRef = useRef(new Set<SubscriptionProvider>())
+  /** The Claude "Import token" form: open, the pasted text, a request in flight, and the last refusal. */
+  const [tokenFormOpen, setTokenFormOpen] = useState(false)
+  const [tokenDraft, setTokenDraft] = useState('')
+  const [tokenBusy, setTokenBusy] = useState(false)
+  const [tokenError, setTokenError] = useState<string | undefined>(undefined)
+  /**
    * Device-flow codes this page learned from its own `login` answers, shown
    * while the attempt polls. The server reports the live attempt in `status`
    * too, so a reloaded page keeps the card; this only spares the first paint
@@ -662,6 +683,16 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
   const setProviderError = useCallback((provider: SubscriptionProvider, message: string | undefined): void => {
     if (!mountedRef.current) return
     setErrors((prev) => {
+      const next = { ...prev }
+      if (message === undefined) delete next[provider]
+      else next[provider] = message
+      return next
+    })
+  }, [])
+
+  const setManualError = useCallback((provider: SubscriptionProvider, message: string | undefined): void => {
+    if (!mountedRef.current) return
+    setManualErrors((prev) => {
       const next = { ...prev }
       if (message === undefined) delete next[provider]
       else next[provider] = message
@@ -853,6 +884,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
   const login = useCallback(async (provider: SubscriptionProvider, method?: 'oauth' | 'keychain'): Promise<void> => {
     if (rpc === undefined) return
     setProviderError(provider, undefined)
+    setManualError(provider, undefined)
     try {
       const response = await callSubscriptionsAuth<LoginResponse>(rpc, 'login', {
         provider,
@@ -883,32 +915,68 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
     } catch (error) {
       setProviderError(provider, messageOf(error))
     }
-  }, [rpc, t, setProviderError, startPolling])
+  }, [rpc, t, setProviderError, setManualError, startPolling])
 
   const cancel = useCallback(async (provider: SubscriptionProvider): Promise<void> => {
     if (rpc === undefined) return
     stopPolling(provider)
+    setManualError(provider, undefined)
     try {
       await callSubscriptionsAuth<{ ok: true }>(rpc, 'cancel', { provider })
     } catch (error) {
       setProviderError(provider, messageOf(error))
     }
     await refresh()
-  }, [rpc, stopPolling, setProviderError, refresh])
+  }, [rpc, stopPolling, setProviderError, setManualError, refresh])
 
   const submitManual = useCallback(async (provider: SubscriptionProvider): Promise<void> => {
-    if (rpc === undefined) return
+    if (rpc === undefined || manualInflightRef.current.has(provider)) return
     const input = manualDrafts[provider].trim()
     if (input === '') return
+    manualInflightRef.current.add(provider)
+    setManualBusy(prev => ({ ...prev, [provider]: true }))
     setProviderError(provider, undefined)
+    setManualError(provider, undefined)
     try {
       await callSubscriptionsAuth<{ ok: true }>(rpc, 'manual', { provider, input })
       if (mountedRef.current) setManualDrafts(prev => ({ ...prev, [provider]: '' }))
     } catch (error) {
-      setProviderError(provider, messageOf(error))
+      setManualError(provider, messageOf(error))
+    } finally {
+      manualInflightRef.current.delete(provider)
+      if (mountedRef.current) setManualBusy(prev => ({ ...prev, [provider]: false }))
     }
     await refresh()
-  }, [rpc, manualDrafts, setProviderError, refresh])
+  }, [rpc, manualDrafts, setProviderError, setManualError, refresh])
+
+  const openTokenForm = useCallback((): void => {
+    setTokenError(undefined)
+    setTokenFormOpen(true)
+  }, [])
+
+  const closeTokenForm = useCallback((): void => {
+    setTokenFormOpen(false)
+    setTokenDraft('')
+    setTokenError(undefined)
+  }, [])
+
+  /** Import the pasted Claude token as an account; the form stays open, with the reason, when it is refused. */
+  const submitToken = useCallback(async (): Promise<void> => {
+    if (rpc === undefined || tokenBusy) return
+    const token = tokenDraft.trim()
+    if (token === '') return
+    setTokenBusy(true)
+    setTokenError(undefined)
+    try {
+      await callSubscriptionsAuth<{ account: string }>(rpc, 'importToken', { provider: 'claude', token })
+      if (mountedRef.current) closeTokenForm()
+      await refresh()
+    } catch (error) {
+      if (mountedRef.current) setTokenError(messageOf(error))
+    } finally {
+      if (mountedRef.current) setTokenBusy(false)
+    }
+  }, [rpc, tokenBusy, tokenDraft, closeTokenForm, refresh])
 
   const logout = useCallback(async (provider: SubscriptionProvider, account: string, display: string, name: string): Promise<void> => {
     if (rpc === undefined) return
@@ -1081,6 +1149,12 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
                       </button>
                     </>
                   )}
+                  {!busy && id === 'claude' && (
+                    <button type="button" aria-expanded={tokenFormOpen} disabled={tokenBusy}
+                      onClick={() => { if (tokenFormOpen) closeTokenForm(); else openTokenForm() }}>
+                      {t('addAccountToken')}
+                    </button>
+                  )}
                   {!busy && accounts.length > 0 && id !== 'claude' && (
                     <div className="dsh-subscription-add-account">
                       <SettingHelp title={t('addAccount')} hint={t('addAccountHint')} t={t} />
@@ -1116,6 +1190,32 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
               <p style={styles.statusLine}>{status.detail}</p>
             )}
             {errors[id] !== undefined && <p style={styles.errorLine}>{errors[id]}</p>}
+            {id === 'claude' && tokenFormOpen && !busy && (
+              <form style={styles.tokenForm} onSubmit={(event) => { event.preventDefault(); void submitToken() }}>
+                <p style={styles.statusLine}>{t('tokenImportHint')}</p>
+                <div style={styles.manualRow}>
+                  {/* A password field keeps the secret off the screen. */}
+                  <input
+                    type="password"
+                    autoComplete="new-password"
+                    autoFocus
+                    spellCheck={false}
+                    style={styles.manualInput}
+                    aria-label={t('addAccountToken')}
+                    value={tokenDraft}
+                    placeholder={t('tokenImportPlaceholder')}
+                    onChange={event => setTokenDraft(event.target.value)}
+                  />
+                  <button type="submit" disabled={tokenBusy || tokenDraft.trim() === ''}>
+                    {tokenBusy ? t('tokenImporting') : t('tokenImportSubmit')}
+                  </button>
+                  <button type="button" disabled={tokenBusy} onClick={closeTokenForm}>
+                    {t('cancel')}
+                  </button>
+                </div>
+                {tokenError !== undefined && <p role="alert" style={styles.errorLine}>{tokenError}</p>}
+              </form>
+            )}
             {providerDisabled && accounts.length > 0 && <>
               <p style={styles.statusLine}>{t('antigravitySavedAccounts', { count: accounts.length })}</p>
               {accounts.map((account) => {
@@ -1166,6 +1266,9 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
                     {account.plan !== undefined && (
                       <span style={styles.usagePlan}>{account.plan}</span>
                     )}
+                    {account.staticToken === true && (
+                      <span style={styles.usagePlan} title={t('accountTokenHint')}>{t('accountTokenBadge')}</span>
+                    )}
                     {account.expiresAt !== undefined && (
                       <span style={styles.statusLine}>
                         {t('accountExpires', { date: new Date(account.expiresAt).toLocaleString() })}
@@ -1189,7 +1292,9 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
                         {usage?.supported !== false && <ProviderRefreshButton label={t('usageRefresh')}
                           disabled={usageLoading[usageKey] === true} onClick={() => { void loadUsage(id, account.key, true) }} />}
                       </div>
-                      {usage && <UsageFreshness usage={usage} t={t} />}
+                      {usage && (account.staticToken === true && usage.supported === false
+                        ? <p style={styles.statusLine}>{t('usageTokenUnsupported')}</p>
+                        : <UsageFreshness usage={usage} t={t} />)}
                       {usage === undefined && usageError === undefined && (
                         <p style={styles.statusLine}>{t('usageLoading')}</p>
                       )}
@@ -1290,18 +1395,19 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
             )}
             {busy && deviceCode === undefined && (
               <details style={styles.manual}>
-                <summary>{t('manualSummary')}</summary>
+                <summary>{t(id === 'claude' ? 'manualSummaryClaude' : 'manualSummary')}</summary>
                 <div style={styles.manualRow}>
                   <input
                     style={styles.manualInput}
                     value={manualDrafts[id]}
-                    placeholder={t('manualPlaceholder')}
+                    placeholder={t(id === 'claude' ? 'manualPlaceholderClaude' : 'manualPlaceholder')}
                     onChange={event => setManualDrafts(prev => ({ ...prev, [id]: event.target.value }))}
                   />
-                  <button type="button" onClick={() => { void submitManual(id) }}>
+                  <button type="button" disabled={manualBusy[id] === true} onClick={() => { void submitManual(id) }}>
                     {t('submit')}
                   </button>
                 </div>
+                {manualErrors[id] !== undefined && <p role="alert" style={styles.errorLine}>{manualErrors[id]}</p>}
               </details>
             )}
           </div>

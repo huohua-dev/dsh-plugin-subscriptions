@@ -47,7 +47,7 @@ export interface ClaudeSession {
   refreshToken: string
   /** Epoch milliseconds at which the access token expires. */
   expiresAt: number
-  /** Scope string the tokens were issued with; echoed on refresh. */
+  /** Scope string the tokens were issued with; echoed on refresh. Empty for a pasted token whose scopes are not known. */
   scopes: string
   emailAddress?: string
   subscriptionType?: string
@@ -56,6 +56,13 @@ export interface ClaudeSession {
    * store (Keychain/file): only bound accounts sync refreshes back to it.
    */
   keychainBound?: boolean
+  /**
+   * True for an access token pasted in by hand (`claude setup-token`, about a
+   * year of inference-only access). Nothing issued a refresh token for it, so
+   * `refreshToken` is empty and `expiresAt` is only an upper bound; the
+   * session is used as-is until the API rejects it.
+   */
+  staticToken?: boolean
 }
 
 /** Stored Grok (X Premium / xAI) subscription session. */
@@ -161,7 +168,8 @@ export interface AccountEntry<S> {
  * user (email fallback, workspace-only for unidentified legacy sessions),
  * the others on their display identity, falling
  * back to a refresh-token hash for sessions stored before identity fields
- * existed. Logging the same account in again lands on the same key, so a
+ * existed (a pasted Claude token, which has no refresh token, hashes the
+ * token itself). Logging the same account in again lands on the same key, so a
  * re-login updates in place instead of duplicating. (The hash fallback can
  * miss that dedup once for a legacy session re-logged with a now-known
  * identity — the duplicate is visible on the Settings page and can simply
@@ -183,8 +191,14 @@ export function accountKeyOf(provider: ProviderId, session: StoredSession): stri
       // JSON tuple encoding avoids separator collisions and distinguishes IDs from emails.
       return JSON.stringify([codex.accountId, user === undefined ? 'email' : 'user', user ?? email!.toLowerCase()])
     }
-    case 'claude':
-      return (session as ClaudeSession).emailAddress ?? tokenHash(session.refreshToken)
+    case 'claude': {
+      const claude = session as ClaudeSession
+      // A pasted token is keyed by the token, never by the e-mail its profile
+      // may report: the same person's refreshable login must not be replaced
+      // by it, and pasting the same token again must land on the same entry.
+      if (claude.staticToken === true) return tokenHash(claude.accessToken)
+      return claude.emailAddress ?? tokenHash(claude.refreshToken)
+    }
     case 'grok':
       return (session as GrokSession).account ?? tokenHash(session.refreshToken)
     case 'antigravity':
@@ -301,8 +315,8 @@ function migrateCodex(entry: ProviderAccounts<CodexSession>): void {
 }
 
 /** Short stable hash for sessions without an identity field. */
-function tokenHash(refreshToken: string): string {
-  return `token-${createHash('sha256').update(refreshToken).digest('hex').slice(0, 16)}`
+function tokenHash(token: string): string {
+  return `token-${createHash('sha256').update(token).digest('hex').slice(0, 16)}`
 }
 
 /**
@@ -324,9 +338,7 @@ function assertSessionShape(provider: ProviderId, account: string, value: unknow
     throw new Error(`subscriptions auth store: entry "${provider}/${account}" is not an object; fix or delete the store file`)
   }
   const entry = value as Record<string, unknown>
-  if (typeof entry.accessToken !== 'string' || entry.accessToken.length === 0
-    || typeof entry.refreshToken !== 'string' || entry.refreshToken.length === 0
-    || typeof entry.expiresAt !== 'number' || !Number.isFinite(entry.expiresAt)) {
+  if (!isValidSessionShape(value, provider)) {
     throw new Error(
       `subscriptions auth store: entry "${provider}/${account}" is missing accessToken/refreshToken/expiresAt; fix or delete the store file`,
     )
@@ -400,7 +412,7 @@ function parseStore(text: string, path: string): SessionMap {
     const record = entry as Record<string, unknown>
     if (typeof record.accessToken === 'string') {
       // Single-account format: wrap the bare session, preserving every field.
-      if (!isValidSessionShape(record)) {
+      if (!isValidSessionShape(record, provider)) {
         console.warn(`subscriptions auth store: legacy entry "${provider}" has no usable tokens; skipped`)
         continue
       }
@@ -420,7 +432,7 @@ function parseStore(text: string, path: string): SessionMap {
     }
     const kept: Record<string, StoredSession> = {}
     for (const [account, session] of Object.entries(accounts)) {
-      if (isValidSessionShape(session)) {
+      if (isValidSessionShape(session, provider)) {
         kept[account] = session as StoredSession
       } else {
         console.warn(
@@ -438,12 +450,19 @@ function parseStore(text: string, path: string): SessionMap {
   return store
 }
 
-/** Whether a value carries the fields every stored session needs (non-empty tokens). */
-function isValidSessionShape(value: unknown): boolean {
+/**
+ * Whether a value carries the fields every stored session needs (non-empty
+ * tokens). The one exception is a pasted Claude token: it has no refresh
+ * token by nature, and says so with `staticToken`.
+ */
+function isValidSessionShape(value: unknown, provider?: ProviderId): boolean {
   if (typeof value !== 'object' || value === null) return false
   const entry = value as Record<string, unknown>
+  const refreshTokenOk = provider === 'claude' && entry.staticToken === true
+    ? typeof entry.refreshToken === 'string'
+    : typeof entry.refreshToken === 'string' && entry.refreshToken.length > 0
   return typeof entry.accessToken === 'string' && entry.accessToken.length > 0
-    && typeof entry.refreshToken === 'string' && entry.refreshToken.length > 0
+    && refreshTokenOk
     && typeof entry.expiresAt === 'number' && Number.isFinite(entry.expiresAt)
 }
 

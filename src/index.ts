@@ -28,6 +28,7 @@ import { DeviceFlowManager, type DeviceAttempt } from './auth/device-flow.js'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readClaudeCodeCredentials, refreshClaudeSynced } from './auth/claude-code-creds.js'
+import { claudeTokenLabel, parseClaudeKeyInput } from './auth/claude-token.js'
 import { ResetRedemption } from './providers/reset-redemption.js'
 import { BadRequest, registerAuthRpc } from './auth/rpc.js'
 import type {
@@ -111,6 +112,7 @@ import {
 import {
   ClaudeAdapter,
   claudeFlow,
+  claudeSessionFromToken,
   CLAUDE_PREEMPT_MS,
   exchangeClaudeCode,
   fetchClaudeUsage,
@@ -380,7 +382,12 @@ function accountOf(provider: ProviderId, session: StoredSession | undefined): st
       // id token: decode the email on the fly instead of forcing a re-login.
       return codex.emailAddress ?? codexProfileClaims(codex.idToken).emailAddress ?? codex.accountId
     }
-    case 'claude': return (session as ClaudeSession).emailAddress
+    case 'claude': {
+      const claude = session as ClaudeSession
+      // A pasted token has no e-mail unless its profile could be read; a masked
+      // handle keeps the account recognisable without showing the secret.
+      return claude.emailAddress ?? (claude.staticToken === true ? claudeTokenLabel(claude.accessToken) : undefined)
+    }
     case 'grok': return (session as GrokSession).account
     case 'copilot': return (session as CopilotSession).account
     case 'antigravity': return (session as AntigravitySession).account
@@ -566,10 +573,13 @@ export class SubscriptionsAuthController implements AuthController {
       accounts: entries.map(({ key, session }, index) => {
         const account = accountOf(provider, session)
         const plan = planOf(provider, session)
+        // A pasted Claude token has no known expiry (the stored one is only an
+        // upper bound), so the page is told what kind of account it is instead.
+        const staticToken = provider === 'claude' && (session as ClaudeSession).staticToken === true
         return {
           key,
           isDefault: index === 0,
-          expiresAt: session.expiresAt,
+          ...staticToken ? { staticToken: true } : { expiresAt: session.expiresAt },
           ...account === undefined ? {} : { account },
           ...plan === undefined ? {} : { plan },
         }
@@ -751,8 +761,70 @@ export class SubscriptionsAuthController implements AuthController {
     await this.completions.get(provider)
   }
 
+  /**
+   * Imports run one at a time. Two pastes racing would each read the claim
+   * counter before either bumped it, and the slower would be dropped as stale
+   * although nothing but the other import had happened.
+   */
+  private importing: Promise<unknown> = Promise.resolve()
+
+  /**
+   * Turn a pasted Claude token into a stored account, without any browser
+   * attempt. A token that is refused changes nothing; one that is stored
+   * supersedes whatever browser attempt was in flight.
+   * @param provider - must be `claude`.
+   * @param input - the pasted text; the `sk-ant-oat…` token in it is used.
+   * @returns the stored account's key.
+   * @throws BadRequest when the paste holds no usable token; Error when
+   *   Anthropic refuses it or another login action overtook the import.
+   */
+  importToken(provider: ProviderId, input: string): Promise<{ account: string }> {
+    const run = this.importing.then(() => this.importTokenNow(provider, input))
+    this.importing = run.catch(() => undefined)
+    return run
+  }
+
+  private async importTokenNow(provider: ProviderId, input: string): Promise<{ account: string }> {
+    if (!this.providerEnabled(provider)) {
+      throw new BadRequest(`provider ${provider} is disabled; enable it manually in Settings > Subscriptions first`)
+    }
+    if (provider !== 'claude') throw new BadRequest(`importing a pasted token is only supported for claude, not ${provider}`)
+    const parsed = parseClaudeKeyInput(input)
+    if (parsed === undefined) {
+      throw new BadRequest('no Claude token found in the pasted text; expected the sk-ant-oat… token printed by `claude setup-token`')
+    }
+    if (parsed.kind === 'unsupported') throw new BadRequest(parsed.message)
+    // The check is a network round trip: a login, logout or cancel landing
+    // meanwhile owns the provider now, and this write would be stale.
+    const claimed = this.claims.get('claude')
+    const session = await this.claudeTokenSession(parsed.token)
+    if (this.claims.get('claude') !== claimed) {
+      throw new Error('another login action changed the Claude accounts while the token was being checked; paste it again')
+    }
+    // Stored first: a write that fails must not have cost the person the
+    // browser login they had under way. The attempt is moot only once the
+    // token is safely in.
+    await this.persist('claude', session)
+    this.claim('claude')
+    this.flows.pending('claude')?.cancel()
+    this.lastError.delete('claude')
+    const account = accountKeyOf('claude', session)
+    this.onAuthChanged('claude', account)
+    return { account }
+  }
+
+  /** Vet a pasted token and build its session; `protected` so tests can stand in for Anthropic. */
+  protected claudeTokenSession(token: string): Promise<ClaudeSession> {
+    return claudeSessionFromToken(token)
+  }
+
   manual(provider: ProviderId, input: string): Promise<void> {
     if (!this.providerEnabled(provider)) return Promise.reject(new BadRequest(`provider ${provider} is disabled`))
+    // The paste box invites "the code" and gets the token `claude setup-token`
+    // prints just as often; as a code it only ever failed the exchange.
+    if (provider === 'claude' && input.includes('sk-ant-')) {
+      return this.importToken(provider, input).then(() => undefined)
+    }
     const attempt = this.flows.pending(provider)
     if (attempt === undefined) {
       return Promise.reject(new Error(`no ${provider} login attempt is in progress`))

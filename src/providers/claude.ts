@@ -63,7 +63,7 @@ import {
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js'
 import { streamAccountWithReplay } from './replay.js'
 import type { CatalogPersistence, DiscoveredModel, FetchFn, ModelEntry, ProviderUsage, UsageWindow } from './common.js'
-import { proxiedFetch } from '../http.js'
+import { errorMessage, proxiedFetch } from '../http.js'
 import { compareVersions } from './npm-cli-version.js'
 import type { CliVersion } from './npm-cli-version.js'
 import {
@@ -215,6 +215,19 @@ interface ClaudeTokenResponse {
   scope?: string
 }
 
+/** The e-mail and plan a profile payload names; both response shapes the endpoint has used. */
+function readClaudeProfile(profile: Record<string, unknown>): Pick<ClaudeSession, 'emailAddress' | 'subscriptionType'> {
+  const account = typeof profile.account === 'object' && profile.account !== null
+    ? profile.account as Record<string, unknown>
+    : {}
+  const email = profile.emailAddress ?? profile.email ?? account.email_address ?? account.email
+  const subscription = profile.subscriptionType ?? profile.subscription_type ?? account.subscription_type
+  return {
+    ...typeof email === 'string' && email.length > 0 ? { emailAddress: email } : {},
+    ...typeof subscription === 'string' && subscription.length > 0 ? { subscriptionType: subscription } : {},
+  }
+}
+
 /** Best-effort account profile; login must not fail when this does. */
 async function fetchClaudeProfile(accessToken: string): Promise<Pick<ClaudeSession, 'emailAddress' | 'subscriptionType'>> {
   try {
@@ -222,19 +235,125 @@ async function fetchClaudeProfile(accessToken: string): Promise<Pick<ClaudeSessi
       headers: { authorization: `Bearer ${accessToken}` },
     })
     if (!response.ok) return {}
-    const profile = await response.json() as Record<string, unknown>
-    const account = typeof profile.account === 'object' && profile.account !== null
-      ? profile.account as Record<string, unknown>
-      : {}
-    const email = profile.emailAddress ?? profile.email ?? account.email_address ?? account.email
-    const subscription = profile.subscriptionType ?? profile.subscription_type ?? account.subscription_type
-    return {
-      ...typeof email === 'string' && email.length > 0 ? { emailAddress: email } : {},
-      ...typeof subscription === 'string' && subscription.length > 0 ? { subscriptionType: subscription } : {},
-    }
+    return readClaudeProfile(await response.json() as Record<string, unknown>)
   } catch {
     // Profile lookup is decorative; only the token exchange owns login success.
     return {}
+  }
+}
+
+/**
+ * Upper bound on how long a pasted token stays usable. `claude setup-token`
+ * says "valid for 1 year"; the mint date is unknown, so counting from the
+ * import can only overshoot, and the API's own 401 settles the rest.
+ */
+export const CLAUDE_STATIC_TOKEN_TTL_MS = 365 * 24 * 60 * 60_000
+
+/** Bound on the one profile request that vets a pasted token. */
+const CLAUDE_TOKEN_CHECK_TIMEOUT_MS = 10_000
+
+/** Scope a `claude setup-token` token carries: it can send requests and nothing else. */
+const CLAUDE_INFERENCE_SCOPE = 'user:inference'
+
+/** Scopes a token that could read its own profile is known to hold. */
+const CLAUDE_PROFILE_SCOPES = 'user:profile user:inference'
+
+/**
+ * What the profile endpoint said about a token pasted in by hand.
+ *
+ * - `full`: it answered, so the token also holds `user:profile` (a normal
+ *   login's access token); the e-mail and plan came with it.
+ * - `inference-only`: a `permission_error` 403, the shape of a
+ *   `claude setup-token` token — valid, but not allowed to read its profile
+ *   or usage.
+ * - `rejected`: an `authentication_error` 401 — Anthropic named the token
+ *   itself invalid.
+ * - `unverified`: no verdict (offline, a proxy in the way, a 5xx, a 403 or 401
+ *   of a kind this code does not recognize). The token is kept and its scopes
+ *   stay unknown; the first request tells.
+ */
+export type ClaudeTokenCheck =
+  | { state: 'full'; profile: Pick<ClaudeSession, 'emailAddress' | 'subscriptionType'> }
+  | { state: 'inference-only' }
+  | { state: 'rejected'; status: number; detail: string }
+  | { state: 'unverified'; reason: string }
+
+/** The `type` and `message` of an Anthropic error body; empty when the body is anything else. */
+async function readClaudeErrorBody(response: Response): Promise<{ type?: string; message?: string }> {
+  try {
+    const body = await response.json() as { error?: { type?: unknown; message?: unknown } }
+    return {
+      ...typeof body.error?.type === 'string' ? { type: body.error.type } : {},
+      ...typeof body.error?.message === 'string' ? { message: body.error.message.slice(0, 200) } : {},
+    }
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * Ask the profile endpoint what to make of a pasted access token. A refusal
+ * only counts when its body names the kind of error — `authentication_error`
+ * for a bad credential, `permission_error` for a missing scope — so an
+ * unfamiliar 401 or 403 (a proxy's page, a changed API) can never turn a
+ * working token away.
+ * @param accessToken - the pasted `sk-ant-oat…` token.
+ * @param fetchFn - fetch implementation (injectable for tests).
+ * @returns the verdict; never throws.
+ */
+export async function checkClaudeToken(accessToken: string, fetchFn: FetchFn = proxiedFetch): Promise<ClaudeTokenCheck> {
+  let response: Response
+  try {
+    response = await fetchFn(CLAUDE_PROFILE_URL, {
+      headers: { authorization: `Bearer ${accessToken}` },
+      signal: AbortSignal.timeout(CLAUDE_TOKEN_CHECK_TIMEOUT_MS),
+    })
+  } catch (error) {
+    return { state: 'unverified', reason: errorMessage(error) }
+  }
+  if (response.ok) {
+    try {
+      return { state: 'full', profile: readClaudeProfile(await response.json() as Record<string, unknown>) }
+    } catch {
+      return { state: 'full', profile: {} }
+    }
+  }
+  if (response.status === 401 || response.status === 403) {
+    const { type, message = '' } = await readClaudeErrorBody(response)
+    if (response.status === 401 && type === 'authentication_error') return { state: 'rejected', status: 401, detail: message }
+    if (response.status === 403 && type === 'permission_error') return { state: 'inference-only' }
+  }
+  return { state: 'unverified', reason: `HTTP ${String(response.status)}` }
+}
+
+/**
+ * Build the session for an access token pasted in by hand.
+ *
+ * There is no refresh token and no expiry to read, so the session is marked
+ * `staticToken` and kept until the API refuses it. A token the profile
+ * endpoint turns away is not stored at all.
+ * @param accessToken - the pasted `sk-ant-oat…` token.
+ * @param fetchFn - fetch implementation (injectable for tests).
+ * @returns the session to store.
+ * @throws when Anthropic reports the token invalid.
+ */
+export async function claudeSessionFromToken(accessToken: string, fetchFn: FetchFn = proxiedFetch): Promise<ClaudeSession> {
+  const check = await checkClaudeToken(accessToken, fetchFn)
+  if (check.state === 'rejected') {
+    throw new Error(
+      `Anthropic rejected this token (HTTP ${String(check.status)}${check.detail === '' ? '' : `: ${check.detail}`}). `
+      + 'It is expired, revoked, or was cut short when copied; run `claude setup-token` again and paste the whole token.',
+    )
+  }
+  return {
+    accessToken,
+    refreshToken: '',
+    expiresAt: Date.now() + CLAUDE_STATIC_TOKEN_TTL_MS,
+    // Unknown stays unknown: guessing `user:inference` for a token whose check
+    // never ran would switch usage off for good on a token that may allow it.
+    scopes: check.state === 'full' ? CLAUDE_PROFILE_SCOPES : check.state === 'inference-only' ? CLAUDE_INFERENCE_SCOPE : '',
+    staticToken: true,
+    ...check.state === 'full' ? check.profile : {},
   }
 }
 
@@ -293,12 +412,16 @@ export async function exchangeClaudeCode(
 }
 
 /**
- * Refresh a claude session (JSON grant echoing the issued scope).
+ * Refresh a claude session (JSON grant echoing the issued scope). A pasted
+ * token has nothing to refresh with and comes back as it is: the request that
+ * follows is what finds out whether it still works.
  * @param session - the stored session.
+ * @param fetchFn - fetch implementation (injectable for tests).
  * @returns the fresh session to store.
  */
-export async function refreshClaude(session: ClaudeSession): Promise<ClaudeSession> {
-  const response = await proxiedFetch(CLAUDE_TOKEN_URL, {
+export async function refreshClaude(session: ClaudeSession, fetchFn: FetchFn = proxiedFetch): Promise<ClaudeSession> {
+  if (session.staticToken === true) return session
+  const response = await fetchFn(CLAUDE_TOKEN_URL, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -328,6 +451,18 @@ export function isClaudePermanentRefreshError(error: unknown): boolean {
 }
 
 export const CLAUDE_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
+
+/**
+ * Whether the session's token may call the usage endpoint, which wants
+ * `user:profile`. Only a pasted token can lack it; every other login asked
+ * for the full scope set. A pasted token whose scopes are unknown (its check
+ * never got an answer) is tried: the endpoint's own 403 settles it.
+ */
+export function claudeUsageReadable(session: Pick<ClaudeSession, 'scopes' | 'staticToken'>): boolean {
+  if (session.staticToken !== true) return true
+  const scopes = typeof session.scopes === 'string' ? session.scopes.split(/[\s,]+/).filter(scope => scope !== '') : []
+  return scopes.length === 0 || scopes.includes('user:profile')
+}
 
 /** RFC3339 `resets_at` value → epoch ms, or undefined when absent/unparsable. */
 function claudeResetsAt(value: unknown): number | undefined {
@@ -400,6 +535,9 @@ export async function fetchClaudeUsage(
   signal?: AbortSignal,
   cliVersion: () => Promise<string> = localClaudeCliVersion,
 ): Promise<ProviderUsage> {
+  // A `claude setup-token` token may send requests but not read usage: asking
+  // would only collect a 403 and park the account behind a failure cooldown.
+  if (!claudeUsageReadable(session)) return { supported: false }
   const userAgent = claudeCliUserAgent(await cliVersion())
   const response = await fetchFn(CLAUDE_USAGE_URL, {
     headers: {
@@ -412,6 +550,8 @@ export async function fetchClaudeUsage(
     },
     ...signal === undefined ? {} : { signal },
   })
+  // A pasted token the endpoint refuses is a token that may not read usage, not a failure.
+  if (response.status === 403 && session.staticToken === true) return { supported: false }
   if (!response.ok) throw await oauthEndpointError(response, 'claude usage')
   const payload = await response.json() as Record<string, unknown>
   const modern = claudeLimitsWindows(payload.limits)

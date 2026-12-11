@@ -508,7 +508,10 @@ export class TokenManager<S extends TimedSession> {
     const attempted = current ?? session
     this.attempted = attempted
     const next = await this.options.refresh(attempted)
-    await this.options.save(next)
+    // A refresh that hands the session back (a pasted Claude token has nothing
+    // to refresh with) changed nothing; rewriting the credential file for it
+    // would only cost a disk write per forced refresh.
+    if (next !== attempted) await this.options.save(next)
     return next
   }
 }

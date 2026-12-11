@@ -59,6 +59,62 @@ export declare function claudeCliVersionFloor(detect?: () => string): CliVersion
 /** Static claude flow facts for the OAuth flow engine. */
 export declare const claudeFlow: FlowSpec;
 /**
+ * Upper bound on how long a pasted token stays usable. `claude setup-token`
+ * says "valid for 1 year"; the mint date is unknown, so counting from the
+ * import can only overshoot, and the API's own 401 settles the rest.
+ */
+export declare const CLAUDE_STATIC_TOKEN_TTL_MS: number;
+/**
+ * What the profile endpoint said about a token pasted in by hand.
+ *
+ * - `full`: it answered, so the token also holds `user:profile` (a normal
+ *   login's access token); the e-mail and plan came with it.
+ * - `inference-only`: a `permission_error` 403, the shape of a
+ *   `claude setup-token` token — valid, but not allowed to read its profile
+ *   or usage.
+ * - `rejected`: an `authentication_error` 401 — Anthropic named the token
+ *   itself invalid.
+ * - `unverified`: no verdict (offline, a proxy in the way, a 5xx, a 403 or 401
+ *   of a kind this code does not recognize). The token is kept and its scopes
+ *   stay unknown; the first request tells.
+ */
+export type ClaudeTokenCheck = {
+    state: 'full';
+    profile: Pick<ClaudeSession, 'emailAddress' | 'subscriptionType'>;
+} | {
+    state: 'inference-only';
+} | {
+    state: 'rejected';
+    status: number;
+    detail: string;
+} | {
+    state: 'unverified';
+    reason: string;
+};
+/**
+ * Ask the profile endpoint what to make of a pasted access token. A refusal
+ * only counts when its body names the kind of error — `authentication_error`
+ * for a bad credential, `permission_error` for a missing scope — so an
+ * unfamiliar 401 or 403 (a proxy's page, a changed API) can never turn a
+ * working token away.
+ * @param accessToken - the pasted `sk-ant-oat…` token.
+ * @param fetchFn - fetch implementation (injectable for tests).
+ * @returns the verdict; never throws.
+ */
+export declare function checkClaudeToken(accessToken: string, fetchFn?: FetchFn): Promise<ClaudeTokenCheck>;
+/**
+ * Build the session for an access token pasted in by hand.
+ *
+ * There is no refresh token and no expiry to read, so the session is marked
+ * `staticToken` and kept until the API refuses it. A token the profile
+ * endpoint turns away is not stored at all.
+ * @param accessToken - the pasted `sk-ant-oat…` token.
+ * @param fetchFn - fetch implementation (injectable for tests).
+ * @returns the session to store.
+ * @throws when Anthropic reports the token invalid.
+ */
+export declare function claudeSessionFromToken(accessToken: string, fetchFn?: FetchFn): Promise<ClaudeSession>;
+/**
  * Exchange an authorization code for a claude session (JSON grant).
  * @param code - the authorization code from the callback.
  * @param verifier - the PKCE verifier minted for the attempt.
@@ -68,11 +124,14 @@ export declare const claudeFlow: FlowSpec;
  */
 export declare function exchangeClaudeCode(code: string, verifier: string, redirectUri: string, state: string): Promise<ClaudeSession>;
 /**
- * Refresh a claude session (JSON grant echoing the issued scope).
+ * Refresh a claude session (JSON grant echoing the issued scope). A pasted
+ * token has nothing to refresh with and comes back as it is: the request that
+ * follows is what finds out whether it still works.
  * @param session - the stored session.
+ * @param fetchFn - fetch implementation (injectable for tests).
  * @returns the fresh session to store.
  */
-export declare function refreshClaude(session: ClaudeSession): Promise<ClaudeSession>;
+export declare function refreshClaude(session: ClaudeSession, fetchFn?: FetchFn): Promise<ClaudeSession>;
 /**
  * Whether a claude refresh failure means the login is permanently gone.
  * @param error - the thrown refresh error.
@@ -80,6 +139,13 @@ export declare function refreshClaude(session: ClaudeSession): Promise<ClaudeSes
  */
 export declare function isClaudePermanentRefreshError(error: unknown): boolean;
 export declare const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+/**
+ * Whether the session's token may call the usage endpoint, which wants
+ * `user:profile`. Only a pasted token can lack it; every other login asked
+ * for the full scope set. A pasted token whose scopes are unknown (its check
+ * never got an answer) is tried: the endpoint's own 403 settles it.
+ */
+export declare function claudeUsageReadable(session: Pick<ClaudeSession, 'scopes' | 'staticToken'>): boolean;
 /**
  * Fetch the claude subscription usage from the OAuth usage endpoint (the
  * source of Claude Code's `/usage` screen). Newer responses carry a

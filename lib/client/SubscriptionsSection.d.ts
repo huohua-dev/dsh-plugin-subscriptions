@@ -12,6 +12,8 @@ export interface AccountStatus {
     account?: string;
     expiresAt?: number;
     plan?: string;
+    /** A Claude account made from a pasted token: it cannot refresh and may not read usage. */
+    staticToken?: boolean;
     isDefault: boolean;
 }
 /** One provider's login state as answered by the `status` endpoint. */

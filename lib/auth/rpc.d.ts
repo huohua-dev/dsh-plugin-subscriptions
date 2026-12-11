@@ -26,7 +26,7 @@ export declare const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
  * Every endpoint {@link dispatch} answers; each gets one exact Fetch route.
  * Kept in one place so the route table and the switch cannot drift apart.
  */
-export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setProviderEnabled", "status", "login", "manual", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "accountModelsTest", "modelDefaults", "setModelDefault", "usageDashboard", "accountUsage", "clearUsageHistory"];
+export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setProviderEnabled", "status", "login", "manual", "importToken", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "accountModelsTest", "modelDefaults", "setModelDefault", "usageDashboard", "accountUsage", "clearUsageHistory"];
 /** Decoded image bytes returned by the `image` endpoint. */
 export interface ImageBytesResult {
     mediaType: string;
@@ -59,10 +59,12 @@ export interface AccountStatus {
     key: string;
     /** Display identity (email / login), when known. */
     account?: string;
-    /** Epoch milliseconds at which the stored access token expires. */
+    /** Epoch milliseconds at which the stored access token expires; absent for a pasted token, whose expiry is unknown. */
     expiresAt?: number;
     /** Plan name the session carries (codex planType / claude subscriptionType), when known. */
     plan?: string;
+    /** True for a Claude account made from a pasted token: it cannot refresh and may not read usage. */
+    staticToken?: true;
     /** Whether direct (non-pool) routes serve this account. */
     isDefault: boolean;
 }
@@ -204,10 +206,21 @@ export interface AuthController {
         userCode?: string;
     }>;
     /**
-     * Feed a pasted callback URL or bare code into the pending attempt.
+     * Feed a pasted callback URL or bare code into the pending attempt. A Claude
+     * paste that holds an `sk-ant-…` token is imported instead (see
+     * {@link AuthController.importToken}), attempt or not.
      * @throws when no attempt is pending or the input is unusable.
      */
     manual(provider: ProviderId, input: string): Promise<void>;
+    /**
+     * Store a pasted access token as an account, no browser attempt involved.
+     * Claude only: the token is the `sk-ant-oat…` one `claude setup-token` prints.
+     * @returns the stored account's key.
+     * @throws when the paste holds no usable token or Anthropic refuses it.
+     */
+    importToken?(provider: ProviderId, input: string): Promise<{
+        account: string;
+    }>;
     /** Abort the pending attempt; a no-op when none is pending. */
     cancel(provider: ProviderId): Promise<void>;
     /** Delete one account's stored session. */

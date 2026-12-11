@@ -36,7 +36,7 @@ export interface ClaudeSession {
     refreshToken: string;
     /** Epoch milliseconds at which the access token expires. */
     expiresAt: number;
-    /** Scope string the tokens were issued with; echoed on refresh. */
+    /** Scope string the tokens were issued with; echoed on refresh. Empty for a pasted token whose scopes are not known. */
     scopes: string;
     emailAddress?: string;
     subscriptionType?: string;
@@ -45,6 +45,13 @@ export interface ClaudeSession {
      * store (Keychain/file): only bound accounts sync refreshes back to it.
      */
     keychainBound?: boolean;
+    /**
+     * True for an access token pasted in by hand (`claude setup-token`, about a
+     * year of inference-only access). Nothing issued a refresh token for it, so
+     * `refreshToken` is empty and `expiresAt` is only an upper bound; the
+     * session is used as-is until the API rejects it.
+     */
+    staticToken?: boolean;
 }
 /** Stored Grok (X Premium / xAI) subscription session. */
 export interface GrokSession {
@@ -140,7 +147,8 @@ export interface AccountEntry<S> {
  * user (email fallback, workspace-only for unidentified legacy sessions),
  * the others on their display identity, falling
  * back to a refresh-token hash for sessions stored before identity fields
- * existed. Logging the same account in again lands on the same key, so a
+ * existed (a pasted Claude token, which has no refresh token, hashes the
+ * token itself). Logging the same account in again lands on the same key, so a
  * re-login updates in place instead of duplicating. (The hash fallback can
  * miss that dedup once for a legacy session re-logged with a now-known
  * identity — the duplicate is visible on the Settings page and can simply

@@ -110,6 +110,14 @@ export declare const en: {
     addAccount: string;
     addAccountOAuth: string;
     addAccountKeychain: string;
+    addAccountToken: string;
+    tokenImportHint: string;
+    tokenImportPlaceholder: string;
+    tokenImportSubmit: string;
+    tokenImporting: string;
+    accountTokenBadge: string;
+    accountTokenHint: string;
+    usageTokenUnsupported: string;
     addAccountHint: string;
     login: string;
     cancel: string;
@@ -117,6 +125,8 @@ export declare const en: {
     logoutAccountConfirm: string;
     manualSummary: string;
     manualPlaceholder: string;
+    manualSummaryClaude: string;
+    manualPlaceholderClaude: string;
     submit: string;
     loginMissingUrl: string;
     deviceCodePrompt: string;
@@ -515,6 +525,14 @@ export declare const zh: {
     addAccount: string;
     addAccountOAuth: string;
     addAccountKeychain: string;
+    addAccountToken: string;
+    tokenImportHint: string;
+    tokenImportPlaceholder: string;
+    tokenImportSubmit: string;
+    tokenImporting: string;
+    accountTokenBadge: string;
+    accountTokenHint: string;
+    usageTokenUnsupported: string;
     addAccountHint: string;
     login: string;
     cancel: string;
@@ -522,6 +540,8 @@ export declare const zh: {
     logoutAccountConfirm: string;
     manualSummary: string;
     manualPlaceholder: string;
+    manualSummaryClaude: string;
+    manualPlaceholderClaude: string;
     submit: string;
     loginMissingUrl: string;
     deviceCodePrompt: string;

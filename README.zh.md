@@ -191,16 +191,29 @@ GitHub 安装的:重新执行一遍 `add github:huohua-dev/dsh-plugin-subscripti
 ## 使用
 
 1. `dsh web`,打开打印的 URL。
-2. **设置 → 订阅**:点对应 provider 的「连接」。若先运行过 `claude` 并登录,Claude 会即时导入凭据;没有凭据时,Claude 也和其他 provider 一样在浏览器里授权。Codex、Grok 和 Antigravity 在打开的标签页里授权;Copilot 会显示 GitHub 设备码,需在 `github.com/login/device` 输入;Muse Code 会显示验证码，在打开的 `auth.meta.com` 页面确认即可;无浏览器环境下可展开手动兜底,粘贴回调 URL 或授权码。
+2. **设置 → 订阅**:点对应 provider 的「连接」。若先运行过 `claude` 并登录,Claude 会即时导入凭据;没有凭据时,Claude 也和其他 provider 一样在浏览器里授权。Codex、Grok 和 Antigravity 在打开的标签页里授权;Copilot 会显示 GitHub 设备码,需在 `github.com/login/device` 输入;Muse Code 会显示验证码，在打开的 `auth.meta.com` 页面确认即可;无浏览器环境下可展开手动兜底,粘贴回调 URL 或授权码。Claude 还可以直接导入现成的令牌:见[导入 Claude 令牌](#导入-claude-令牌)。
 3. 在任意会话里打开模型选择器(`/model`),选择 **ChatGPT (Codex)** / **Claude (Subscription)** / **Grok (Subscription)** / **GitHub Copilot** / **Google Antigravity** / **Muse Code (Meta)** 下的模型。
 
 > **关于 Google Antigravity 的说明**：直连私有端点有账号被暂停的风险，Google 也可能对 DSH 对话请求返回 HTTP 429，故 **Antigravity 默认关闭**。升级后同样默认关闭，本地凭据与配置会保留。如需启用，可在 **设置 → 订阅** 中手动确认风险；开启不代表 Google 会接受模型请求。
 
 未登录时:该 provider 不出现在选择器里;直接请求会报 `MISSING_CREDENTIAL` 并提示去设置页登录,不影响其他功能。
 
+### 导入 Claude 令牌
+
+如果手里只有一个 `sk-ant-oat01-…` 令牌——`claude setup-token` 输出的长期令牌,或别人给你的 Claude 订阅令牌——可以在 **设置 → 订阅 → Claude → 导入令牌** 里粘贴。粘贴内容可以是裸令牌、带引号的令牌、`export CLAUDE_CODE_OAUTH_TOKEN=…`,或 `setup-token` 的整段输出,取其中的 `sk-ant-oat…` 令牌(一次只导入一个令牌,一段内容里出现多个不同令牌会被拒绝)。把令牌粘贴进浏览器登录的手动兜底框(*粘贴回调 URL、授权码或令牌*)同样会导入,并结束那次浏览器授权。
+
+粘贴的令牌会成为一个普通的 Claude 账号并加入账号池,但有这些区别:
+
+- **无法刷新。** `claude setup-token` 令牌约一年有效,没有 refresh token,插件不会为它们访问 OAuth 令牌端点。账号卡片显示 **令牌** 标记而不是过期时间(真实过期时间未知)。令牌过期或被撤销后,请求会带着 Anthropic 自己的 401 信息失败;退出该账号后再导入新令牌即可。从 Claude Code 凭据里复制出来的普通短期 access token 也能导入,但几小时内就会失效——这类请用 **导入 Claude Code** 或 **浏览器授权**。同时粘贴 access token 与 refresh token 会被拒绝并给出同样的建议。
+- **没有用量和邮箱。** `setup-token` 令牌只有 `user:inference` 权限,资料和用量接口会拒绝它。账号以脱敏标识(`sk-ant-oat01-…ab12`)显示,用量区域会说明为什么没有额度;账号池把它当作没有额度信息的账号。能读取资料的令牌(普通登录的 access token)会显示邮箱和套餐,用量照常可用。校验没能完成(离线、走代理)的令牌会保留下来,权限范围记为未知:用量照常尝试,若返回 403 则显示为「没有额度信息」而不是报错。
+- **只在导入时校验一次。** 一次 `GET /api/oauth/profile` 请求即可区分有效令牌(200;缺少资料权限时为 `permission_error` 类型的 403,`setup-token` 令牌就是如此)和已撤销或输错的令牌:`authentication_error` 类型的 401 会连同原因被拒绝,且不保存任何内容。其他回应——没有网络、5xx、不认识的 401 或 403——都会保留令牌,第一次请求时才见分晓。如果令牌被终端换行截成两段,只会读到前半段并被校验拒绝;请把令牌粘贴成一行。
+- **不会替换其他登录。** 粘贴的令牌按令牌本身归档,重复导入同一个令牌是原地更新,也不会覆盖同一个人以邮箱归档、可刷新的登录。
+- **请自己留一份。** `claude setup-token` 不会再次显示令牌;而本功能之前的插件版本不认识粘贴的令牌,下次写入 `auth.json` 时会把它们丢掉。
+- **其他 Anthropic 密钥会被点名而不是误用。** API key(`sk-ant-api…`)、refresh token(`sk-ant-ort…`)和 claude.ai 会话密钥(`sk-ant-sid…`)会被拒绝并告知应当粘贴什么;以前它们会走到 OAuth 授权码交换,得到含糊的 `invalid_grant`。
+
 ### 多账号
 
-每个 provider 可以登录多个账号:连上第一个之后,卡片会出现「添加账号」按钮(Claude 拆分为「浏览器授权」和「导入 Claude Code」两种)。账号按身份(邮箱/用户名)归档——重复登录同一账号是覆盖更新,不同账号才是新增。浏览器授权以浏览器当前登录的账号为准,要添加不同账号请先在浏览器切换账号,或用无痕窗口走手动授权码。★ 默认账号服务直连路由;池路由会使用所有账号。从 Claude Code 导入的 Claude 账号会与 CLI 的凭据存储保持同步;OAuth 添加的 Claude 账号独立刷新,多个账号不会互相覆盖 Keychain。
+每个 provider 可以登录多个账号:连上第一个之后,卡片会出现「添加账号」按钮(Claude 拆分为「浏览器授权」「导入 Claude Code」和「导入令牌」三种)。账号按身份(邮箱/用户名)归档——重复登录同一账号是覆盖更新,不同账号才是新增。浏览器授权以浏览器当前登录的账号为准,要添加不同账号请先在浏览器切换账号,或用无痕窗口走手动授权码。★ 默认账号服务直连路由;池路由会使用所有账号。从 Claude Code 导入的 Claude 账号会与 CLI 的凭据存储保持同步;OAuth 添加的 Claude 账号独立刷新,多个账号不会互相覆盖 Keychain。
 
 ### 编辑模型列表、上下文与工具
 
@@ -438,7 +451,7 @@ git tag v0.9.8 && git push origin main v0.9.8
 ## 目录结构
 
 - `src/index.ts` —— 插件入口:配置 schema、adapter 注册、登录态变更通告、RPC 接线
-- `src/auth/` —— PKCE/JWT 工具、token 存储、OAuth 流程引擎(临时本地回调服务)、Claude Code 凭据读取器(Keychain/文件)、`/subscriptions-auth` RPC 通道
+- `src/auth/` —— PKCE/JWT 工具、token 存储、OAuth 流程引擎(临时本地回调服务)、Claude Code 凭据读取器(Keychain/文件)、粘贴的 Claude 令牌解析器、`/subscriptions-auth` RPC 通道
 - `src/providers/` —— 各 provider 的 OAuth 常量/换发/刷新 + `LlmAdapter` 实现，多账号 token 管理（`accounts.ts`），模型池（`pool.ts` + `pool-health.ts` / `pool-usage.ts` / `pool-family.ts`），以及 `rate-limit.ts`（限流重开时刻解析 + 重试策略）
 - `src/translate/` —— dsh `Message[]` 与 OpenAI Responses / Anthropic Messages 格式互转,SSE → `StreamChunk`
 - `src/tools/` —— `x_search`、`image_generate` 与 `video_generate`

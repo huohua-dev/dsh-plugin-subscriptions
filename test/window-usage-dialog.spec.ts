@@ -559,11 +559,11 @@ test('SubscriptionsPage renders unified top tabs (default usage, switchable to s
   assert.match(standaloneHtml, /在用量看板中查看/)
   assert.doesNotMatch(standaloneHtml, /dsh-subscriptions-embedded-grid/)
   // Without the optional layout service the section renders no dashboard button.
-  assert.doesNotMatch(standaloneHtml, /打开用量看板/)
+  assert.doesNotMatch(standaloneHtml, />打开用量看板</)
   const openableHtml = renderToStaticMarkup(createElement(SubscriptionsSection, {
     rpc: fakeRpc, t: tZh, openUsageDashboard() {}, close() {},
   }))
-  assert.match(openableHtml, /打开用量看板/)
+  assert.match(openableHtml, />打开用量看板</)
 })
 
 test('ClearUsageHistoryDialog renders scope selector and Cancel button cleanly', () => {

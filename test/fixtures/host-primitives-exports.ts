@@ -11,9 +11,9 @@
  * Refresh the list when you start supporting a newer host: re-read the
  * namespace object from its frontend build and keep the version below in step.
  */
-export const hostPrimitivesVersion = '0.2.2-rc.2'
+export const hostPrimitivesVersion022 = '0.2.2-rc.2'
 
-export const hostPrimitivesExports: readonly string[] = [
+export const hostPrimitivesExports022: readonly string[] = [
   'AnimatedRows', 'BrandWordmark', 'Button', 'CODE_HIGHLIGHT_EXTENSIONS', 'Checkbox', 'CodeBlock',
   'CommandText', 'ConnectionIndicator', 'DEFAULT_DIFF_MAX_LINES', 'DEFAULT_READ_MAX_LINES',
   'DEFAULT_SEARCH_MAX_LINES', 'DEFAULT_TERMINAL_MAX_LINES', 'DOCUMENT_ZOOM', 'DetailDocument', 'DiffBlock',
@@ -99,3 +99,127 @@ export const hostPrimitivesExports: readonly string[] = [
   'useCodeHighlighter', 'useDetailDocumentLabels', 'useDismissOnOutsidePointer', 'useMarkdownDelegate',
   'useModalLayer', 'usePointerGrace', 'useRowDragPreview', 'writeClipboard',
 ]
+
+/**
+ * Value exports of `@deepseek-ai/dsh-client-ui-primitives/client` in DSH
+ * 0.3.0-rc.1 (read with the TypeScript checker from the published
+ * `lib/types/client/index.d.ts`). Since 0.2.3-alpha.2 the package is an
+ * `immediately` dynamic plugin: in the browser `require('<pkg>')` and
+ * `require('<pkg>/client')` return this same set, while in Node the package
+ * root is an empty Host entry.
+ */
+export const hostPrimitivesVersion030 = '0.3.0-rc.1'
+
+export const hostPrimitivesExports030: readonly string[] = [
+  'AnimatedRows', 'BrandWordmark', 'Button', 'CODE_HIGHLIGHT_EXTENSIONS', 'Checkbox', 'CodeBlock',
+  'CommandText', 'ConnectionIndicator', 'DEFAULT_DIFF_MAX_LINES', 'DEFAULT_READ_MAX_LINES',
+  'DEFAULT_SEARCH_MAX_LINES', 'DEFAULT_TERMINAL_MAX_LINES', 'DOCUMENT_ZOOM', 'DetailDocument',
+  'DiffBlock', 'DisclosureRow', 'DraggableImage', 'DropZone', 'FISH_LOGO_PATH', 'FISH_LOGO_VIEWBOX',
+  'FenceCodeBlock', 'FenceMathBlock', 'FileTypeIcon', 'FishLogo', 'GuideArtworkBrowser',
+  'GuideArtworkFiles', 'HoverCard', 'HoverCardGroup', 'ICON_MEDIUM_STROKE', 'ICON_REGULAR_STROKE',
+  'ICON_SYMBOLS', 'IconAgentPresetOutlineMedium', 'IconAgentPresetOutlineRegular',
+  'IconAgentsOutlineMedium', 'IconAgentsOutlineRegular', 'IconAlarmClockOutlineMedium',
+  'IconAlarmClockOutlineRegular', 'IconApiOutlineMedium', 'IconApiOutlineRegular',
+  'IconAppsAddOutlineMedium', 'IconAppsAddOutlineRegular', 'IconArchiveCheckOutlineMedium',
+  'IconArchiveCheckOutlineRegular', 'IconArchiveOffOutlineMedium', 'IconArchiveOffOutlineRegular',
+  'IconArchiveOutlineMedium', 'IconArchiveOutlineRegular', 'IconBranchOutlineMedium',
+  'IconBranchOutlineRegular', 'IconBrowseOutlineMedium', 'IconBrowseOutlineRegular',
+  'IconCheckCircleFillMedium', 'IconCheckCircleFillRegular', 'IconCheckCircleOutlineMedium',
+  'IconCheckCircleOutlineRegular', 'IconCheckOutlineMedium', 'IconCheckOutlineRegular',
+  'IconChecklistOutlineMedium', 'IconChecklistOutlineRegular', 'IconChevronDownOutlineMedium',
+  'IconChevronDownOutlineRegular', 'IconChevronLeftOutlineMedium', 'IconChevronLeftOutlineRegular',
+  'IconChevronRightOutlineMedium', 'IconChevronRightOutlineRegular', 'IconChevronUpOutlineMedium',
+  'IconChevronUpOutlineRegular', 'IconChevronsUpDownOutlineMedium',
+  'IconChevronsUpDownOutlineRegular', 'IconClockOutlineMedium', 'IconClockOutlineRegular',
+  'IconCloseCircleFillMedium', 'IconCloseCircleFillRegular', 'IconCloseFillMedium',
+  'IconCloseFillRegular', 'IconCloseOutlineMedium', 'IconCloseOutlineRegular',
+  'IconCodeOutlineMedium', 'IconCodeOutlineRegular', 'IconCompactOutlineMedium',
+  'IconCompactOutlineRegular', 'IconCompareSplitOutlineMedium', 'IconCompareSplitOutlineRegular',
+  'IconContextInjectionOutlineMedium', 'IconContextInjectionOutlineRegular', 'IconCopyOutlineMedium',
+  'IconCopyOutlineRegular', 'IconCordisPluginOutlineMedium', 'IconCordisPluginOutlineRegular',
+  'IconCursorOutlineMedium', 'IconCursorOutlineRegular', 'IconDarkOutlineMedium',
+  'IconDarkOutlineRegular', 'IconDataOutlineMedium', 'IconDataOutlineRegular',
+  'IconDatabaseOutlineMedium', 'IconDatabaseOutlineRegular', 'IconDeliverDocMedium',
+  'IconDeliverDocRegular', 'IconDislikeFillMedium', 'IconDislikeFillRegular',
+  'IconDislikeOutlineMedium', 'IconDislikeOutlineRegular', 'IconDownloadOutlineMedium',
+  'IconDownloadOutlineRegular', 'IconDragDotsFillMedium', 'IconDragDotsFillRegular',
+  'IconDragHandleOutlineMedium', 'IconDragHandleOutlineRegular', 'IconEditOutlineMedium',
+  'IconEditOutlineRegular', 'IconEllipsisOutlineMedium', 'IconEllipsisOutlineRegular',
+  'IconEnhanceOutlineMedium', 'IconEnhanceOutlineRegular', 'IconEyeOffOutlineMedium',
+  'IconEyeOffOutlineRegular', 'IconEyeOutlineMedium', 'IconEyeOutlineRegular',
+  'IconFilesDiffOutlineMedium', 'IconFilesDiffOutlineRegular', 'IconFlatListOutlineMedium',
+  'IconFlatListOutlineRegular', 'IconFolderCloseMedium', 'IconFolderCloseRegular',
+  'IconFolderOpenMedium', 'IconFolderOpenOutlineMedium', 'IconFolderOpenOutlineRegular',
+  'IconFolderOpenRegular', 'IconFollowsystemOutlineMedium', 'IconFollowsystemOutlineRegular',
+  'IconFullscreenOutlineMedium', 'IconFullscreenOutlineRegular', 'IconGaugeOutlineMedium',
+  'IconGaugeOutlineRegular', 'IconGlobeOutlineMedium', 'IconGlobeOutlineRegular',
+  'IconGoalOutlineMedium', 'IconGoalOutlineRegular', 'IconHubOutlineMedium', 'IconHubOutlineRegular',
+  'IconInfoOutlineMedium', 'IconInfoOutlineRegular', 'IconInspectOutlineMedium',
+  'IconInspectOutlineRegular', 'IconKeyboardOutlineMedium', 'IconKeyboardOutlineRegular',
+  'IconLayersOutlineMedium', 'IconLayersOutlineRegular', 'IconLightOutlineMedium',
+  'IconLightOutlineRegular', 'IconLikeFillMedium', 'IconLikeFillRegular', 'IconLikeOutlineMedium',
+  'IconLikeOutlineRegular', 'IconLinkOutlineMedium', 'IconLinkOutlineRegular',
+  'IconListPenOutlineMedium', 'IconListPenOutlineRegular', 'IconLoadingOutlineMedium',
+  'IconLoadingOutlineRegular', 'IconMailReadOutlineMedium', 'IconMailReadOutlineRegular',
+  'IconMailUnreadOutlineMedium', 'IconMailUnreadOutlineRegular', 'IconMicrophoneOutlineMedium',
+  'IconMicrophoneOutlineRegular', 'IconNewChatOutlineMedium', 'IconNewChatOutlineRegular',
+  'IconNowrapFillMedium', 'IconNowrapFillRegular', 'IconPanelLeftOutlineMedium',
+  'IconPanelLeftOutlineRegular', 'IconPaperPlaneOutlineMedium', 'IconPaperPlaneOutlineRegular',
+  'IconPaperclipOutlineMedium', 'IconPaperclipOutlineRegular', 'IconPauseOutlineMedium',
+  'IconPauseOutlineRegular', 'IconPersonalizationOutlineMedium', 'IconPersonalizationOutlineRegular',
+  'IconPinFillMedium', 'IconPinFillRegular', 'IconPinOutlineMedium', 'IconPinOutlineRegular',
+  'IconPlanOutlineMedium', 'IconPlanOutlineRegular', 'IconPlayOutlineMedium',
+  'IconPlayOutlineRegular', 'IconPluginPinwheelOutlineMedium', 'IconPluginPinwheelOutlineRegular',
+  'IconPlusOutlineMedium', 'IconPlusOutlineRegular', 'IconProjectAddOutlineMedium',
+  'IconProjectAddOutlineRegular', 'IconQuestionOutlineMedium', 'IconQuestionOutlineRegular',
+  'IconQueueOutlineMedium', 'IconQueueOutlineRegular', 'IconQuoteOutlineMedium',
+  'IconQuoteOutlineRegular', 'IconRefreshOutlineMedium', 'IconRefreshOutlineRegular',
+  'IconRemoteConnectionOutlineMedium', 'IconRemoteConnectionOutlineRegular',
+  'IconRightUpOutlineMedium', 'IconRightUpOutlineRegular', 'IconSaveOutlineMedium',
+  'IconSaveOutlineRegular', 'IconScreenshotOutlineMedium', 'IconScreenshotOutlineRegular',
+  'IconSearchOutlineMedium', 'IconSearchOutlineRegular', 'IconSendOutlineMedium',
+  'IconSendOutlineRegular', 'IconSettingsOutlineMedium', 'IconSettingsOutlineRegular',
+  'IconShareOutlineMedium', 'IconShareOutlineRegular', 'IconShieldOutlineMedium',
+  'IconShieldOutlineRegular', 'IconSkillOutlineMedium', 'IconSkillOutlineRegular',
+  'IconSlidersTwoOutlineMedium', 'IconSlidersTwoOutlineRegular', 'IconSparkleMedium',
+  'IconSparkleRegular', 'IconSpeakerOutlineMedium', 'IconSpeakerOutlineRegular', 'IconStopFillMedium',
+  'IconStopFillRegular', 'IconTerminalOutlineMedium', 'IconTerminalOutlineRegular',
+  'IconThinkOutlineMedium', 'IconThinkOutlineRegular', 'IconTrashOutlineMedium',
+  'IconTrashOutlineRegular', 'IconTreeCornerMedium', 'IconTreeCornerRegular',
+  'IconTriangleRightFillMedium', 'IconTriangleRightFillRegular', 'IconUnarchiveOutlineMedium',
+  'IconUnarchiveOutlineRegular', 'IconUploadOutlineMedium', 'IconUploadOutlineRegular',
+  'IconUserOutlineMedium', 'IconUserOutlineRegular', 'IconUsersOutlineMedium',
+  'IconUsersOutlineRegular', 'IconWarningOutlineMedium', 'IconWarningOutlineRegular',
+  'IconWarningTriangleOutlineMedium', 'IconWarningTriangleOutlineRegular', 'IconWifiOffOutlineMedium',
+  'IconWifiOffOutlineRegular', 'IconWifiOutlineMedium', 'IconWifiOutlineRegular',
+  'IconWindowOutlineMedium', 'IconWindowOutlineRegular', 'IconWorkspaceTreeOutlineMedium',
+  'IconWorkspaceTreeOutlineRegular', 'IconWrapFillMedium', 'IconWrapFillRegular',
+  'IconWrapLinesOutlineMedium', 'IconWrapLinesOutlineRegular', 'ImageLightbox', 'InlineEditor',
+  'Input', 'InspectButton', 'JsonBlock', 'JsonTree', 'LinkIconMedium', 'LinkIconRegular',
+  'MENU_TRANSITION_MS', 'MarkdownDelegateProvider', 'MarkdownText', 'MarqueeText', 'Menu',
+  'MenuGroup', 'MenuItemButton', 'MenuSurface', 'Modal', 'PathLabel',
+  'PermissionIconAutoReviewMedium', 'PermissionIconAutoReviewRegular',
+  'PermissionIconFullAccessMedium', 'PermissionIconFullAccessRegular', 'PermissionIconReadOnlyMedium',
+  'PermissionIconReadOnlyRegular', 'PermissionIconWorkspaceWriteMedium',
+  'PermissionIconWorkspaceWriteRegular', 'Pill', 'PluginArtworkDefault', 'PluginArtworkLoop',
+  'PluginArtworkSearch', 'PluginArtworkSubagent', 'PluginArtworkTerminal', 'QuotePreview',
+  'ReadBlock', 'ReferenceChip', 'ReferenceIconMedium', 'ReferenceIconRegular', 'RiskConfirmation',
+  'SHIELD_OUTLINE_PATH', 'SearchBlock', 'SegmentedControl', 'SegmentedTabs', 'SettingsForm',
+  'SettingsFormModel', 'SettingsSecretField', 'SettingsValueField', 'ShortcutKeys', 'StateDot',
+  'Switch', 'Tag', 'TerminalBlock', 'TextShimmer', 'Toast', 'Tooltip', 'UserMessageBubble',
+  'UserTextRun', 'WebBlock', 'ZoomControls', 'apply', 'classifyFileType', 'classifyLinkPath',
+  'closeTopModal', 'detailDocumentState', 'diffTotals', 'extractMarkdownPlainText', 'fileExtension',
+  'fileSizeText', 'focusWithoutRing', 'formatQuoteText', 'isBehindModal', 'isDarwinDesktop',
+  'isMobileDevice', 'languageForPath', 'modalSelector', 'observeComposition',
+  'observeStickyMenuGroups', 'pointerModality', 'relativeTime', 'settingsNumberField',
+  'settingsTextField', 'useAnchoredMaxHeight', 'useClipboardCopy', 'useCodeHighlighter',
+  'useDetailDocumentLabels', 'useDismissOnOutsidePointer', 'useHoverMarquee', 'useMarkdownDelegate',
+  'useModalLayer', 'usePointerGrace', 'useRowDragPreview', 'writeClipboard',
+]
+
+/** Every host this release supports; a client value read must exist in all of them. */
+export const hostPrimitivesVersion = `${hostPrimitivesVersion022} and ${hostPrimitivesVersion030}`
+
+/** Names exported by every supported host's primitives module. */
+export const hostPrimitivesExports: readonly string[] = hostPrimitivesExports022
+  .filter(name => hostPrimitivesExports030.includes(name))

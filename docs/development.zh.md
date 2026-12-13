@@ -6,13 +6,14 @@
 
 ## DSH 宿主兼容性与 Peer 依赖范围策略
 
-- **当前开发/测试基线**：`package.json` 将所有 `@deepseek-ai/dsh-*` 的 devDependencies 锁定在 `0.2.3-alpha.2`，`@deepseek-ai/cordis` 为 `4.2.0-alpha.1`，`@deepseek-ai/schemastery` 为 `3.20.0-alpha.1`（要求 Node 24 与 `pnpm@10.26.2`）。
-- **仅设下限的 Peer 依赖策略**：全部 5 个 `@deepseek-ai/dsh-*` peerDependencies（`@deepseek-ai/dsh-attachment`、`@deepseek-ai/dsh-home-paths`、`@deepseek-ai/dsh-llm`、`@deepseek-ai/dsh-tools`、`@deepseek-ai/dsh-web`）统一声明为：
+- **当前开发/测试基线**：`package.json` 将所有 `@deepseek-ai/dsh-*` 的 devDependencies 锁定在 `0.3.0-rc.1`，`@deepseek-ai/cordis` 为 `4.2.0`，`@deepseek-ai/schemastery` 为 `3.20.0`，React 为 `19.3`（`@types/react` `~19.3`），要求 Node 24 与 `pnpm@10.26.2`。`@deepseek-ai/dsh-api-remote-access`、`@deepseek-ai/dsh-api-session-controller` 与 `@deepseek-ai/dsh-client-store` 仅用于类型：0.3 的客户端包在声明文件里引用它们却没有声明依赖，缺了它们子代理用量徽标的会话 hook 会悄悄变成 `any`。
+- **由 `engines.dsh` 决定宿主准入**（自 `0.10.1` 起的 fork 策略）：`"engines": { "dsh": ">=0.2.2-rc.3 <0.4.0-0" }`。声明了 `engines.dsh` 时 DSH 只看它（预发布版本参与匹配），因此插件可在 DSH `0.2.2-rc.3` 至所有 `0.3.x` 构建（含 `0.3.0-rc.1`）上加载，`0.4` 会拒绝。只有在核对下一版升级指南并用它跑过测试后才提高上限。
+- **Peer 依赖为 npm/pnpm 重复同一窗口**：全部 `@deepseek-ai/dsh-*` peer（`dsh-attachment`、`dsh-home-paths`、`dsh-llm`、`dsh-tools`、`dsh-web`）统一为
   ```
-  >=0.2.0-rc.2 || >=0.2.1-0 || >=0.2.2-0 || >=0.2.3-0
+  >=0.2.2-rc.3 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0
   ```
-  `@deepseek-ai/cordis`（`^4.0.1 || 4.0.5-alpha.1 || 4.0.5-alpha.2 || ^4.2.0-0`）与 `@deepseek-ai/schemastery`（`^3.18.1 || 3.18.5-alpha.1 || 3.18.5-alpha.2 || ^3.20.0-0`）也为 `0.2.3` 版本线提供了对应的预发布锚点。且刻意不设置 `engines.dsh` 覆盖；所有兼容性不变量由 `test/dsh-compatibility.spec.ts` 自动化校验。
-  - **为什么需要预发布锚点**：DSH 启动器在评估版本范围时使用 `includePrerelease: true`，而 npm/pnpm 默认使用 `includePrerelease: false`。添加 `0.2.1-0`、`0.2.2-0` 与 `0.2.3-0` 锚点后，无需为每个 RC 单独列出条目即可同时兼容两种求值模式，同时排除已退役的 `0.1.x` 分支以及低于 `0.2.0-rc.2` 的版本。未来支持新的预发布主线（如 `0.3.0-alpha.1`）时，只需追加对应的 `-0` 锚点并更新 `test/dsh-compatibility.spec.ts`。
+  npm/pnpm 只有在同一 `major.minor.patch` 的比较符带预发布号时才接受预发布版本，所以每条受支持的版本线保留各自的 `-0` 锚点。`@deepseek-ai/cordis` 为 `^4.1.0 || ^4.2.0-0`，`@deepseek-ai/schemastery` 为 `^3.18.5 || ^3.20.0-0`。`test/dsh-compatibility.spec.ts` 按 DSH 的匹配方式校验 engines 范围，并在两种求值模式下校验 peer。
+- **DSH 0.3 说明**：客户端代码运行在 React 19 上（`useRef` 必须传初值）。自 0.2.3-alpha.2 起 `@deepseek-ai/dsh-client-ui-primitives` 是 `immediately` 动态插件包：浏览器里包根与 `/client` 解析到同一个模块表条目，但在 Node 中包根是空的 Host 入口，所以客户端源码通过命名空间导入按名读取宿主 primitives（`hostIcon`、`SettingHelp`），取不到时降级。`test/fixtures/host-primitives-exports.ts` 记录了 0.2.2-rc.2 与 0.3.0-rc.1 的导出集合；客户端读取的值必须两者都有。
 - **宿主挂载元数据**：`package.json` 通过 `dsh.bundle.patch` 指向 `cordis.patch.yml`（实现 Node 端自激活），并通过 `dsh.client`（`platform: "web"`）声明注入 `@deepseek-ai/dsh-client-ui-renderer`、`@deepseek-ai/dsh-client-ui-settings` 与 `@deepseek-ai/dsh-client-locale`。
 
 ## 构建与单元测试

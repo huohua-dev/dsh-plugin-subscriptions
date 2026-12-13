@@ -41,7 +41,8 @@ test('display preference defaults safely without a browser and renders bilingual
     // Two options per control: badge, quota, and the sidebar launcher.
     assert.equal((html.match(/<option /g) ?? []).length, 6)
     // The dashboard button belongs to the Settings host, which injects it.
-    assert.ok(!html.includes(dictionary.openUsageDashboard))
+    // Match the button label, not the setting hint that mentions it.
+    assert.ok(!html.includes(`>${dictionary.openUsageDashboard}<`))
     assert.ok(html.includes('<label'))
   }
   for (const dictionary of [en, zh]) {
@@ -49,7 +50,7 @@ test('display preference defaults safely without a browser and renders bilingual
       t: key => dictionary[key],
       onOpenUsageDashboard: () => {},
     }))
-    assert.ok(html.includes(dictionary.openUsageDashboard))
+    assert.ok(html.includes(`>${dictionary.openUsageDashboard}<`))
     assert.ok(html.includes('type="button"'))
   }
 })

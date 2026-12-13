@@ -337,7 +337,7 @@ export function SubscriptionUsageBadge({
   const namesRevision = useRef(0)
   const recentNames = useRef(new Map<SubscriptionProvider, { revision: number; name: string }>())
 
-  const statusRef = useRef<{ providers: Record<SubscriptionProvider, ProviderStatus> }>()
+  const statusRef = useRef<{ providers: Record<SubscriptionProvider, ProviderStatus> } | undefined>(undefined)
   const refresh = useCallback(async (cacheOnly = false): Promise<void> => {
     if (rpc === undefined) return
     if (inflightRef.current) {

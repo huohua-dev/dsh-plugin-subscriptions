@@ -28,13 +28,15 @@ import { ImageGenerateToolview, createImageLoader } from './ImageGenerateToolvie
 import type { ImageGenerateToolviewInjected } from './ImageGenerateToolview.js'
 import { VideoGenerateToolview, createVideoLoader } from './VideoGenerateToolview.js'
 import type { VideoGenerateToolviewInjected } from './VideoGenerateToolview.js'
-import { SpeedSelect, createSpeedLoader, createSpeedSetter } from './SpeedSelect.js'
+import { SpeedSelect, createSpeedLoader, createSpeedSetter, fastDescriptionKey } from './SpeedSelect.js'
 import type { ModelDirectoriesLike, SpeedSelectInjected } from './SpeedSelect.js'
 import { SubscriptionUsageBadge, createCurrentModelReader } from './SubscriptionUsageBadge.js'
+import { SubagentSubscriptionUsageBadge } from './SubagentSubscriptionUsageBadge.js'
 import type { SubscriptionUsageBadgeInjected } from './SubscriptionUsageBadge.js'
 import { en, zh } from './locales.js'
 import type { SubscriptionsKey } from './locales.js'
 import { fastCommandDescription } from './fast-command.js'
+import { readSidebarEntry, subscribeSidebarEntry } from './usage-badge-preferences.js'
 import { SubscriptionNavIcon } from './SubscriptionNavIcon.js'
 import { SubscriptionsPage } from './SubscriptionsPage.js'
 import type { SubscriptionsPageInjected } from './SubscriptionsPage.js'
@@ -70,6 +72,22 @@ const NS = 'settings.subscriptions'
 const SUBSCRIPTIONS_PANEL_ID = 'subscriptions'
 
 /**
+ * Structural slice of the shell's optional `layout` service. Older hosts (and
+ * shells without a panel frame) may not provide it, so it stays a lazy
+ * optional read: a required `layout` inject would fail the whole client
+ * plugin on those hosts.
+ */
+interface PanelNavigation {
+  readonly panelInfo: { getSnapshot(): { readonly activePanelId: string | null } }
+  selectPanel(panelId: string | null): void
+}
+
+/** Resolve the optional panel navigation service at call time. */
+function panelNavigation(ctx: ClientContext): PanelNavigation | undefined {
+  return ctx.get('layout') as PanelNavigation | undefined
+}
+
+/**
  * Required services (cordis fiber inject): `slots` carries the registration
  * seat, `connection` the `/subscriptions-auth` RPC caller, and `locale` the copy
  * dictionaries.
@@ -99,7 +117,15 @@ export function apply(ctx: ClientContext): void {
   // browser shell the same key holds the full client ConnectionHandle.
   const connection = ctx.get('connection') as unknown as ConnectionHandle
   const t = ctx.locale.bind(NS) as SubscriptionsSectionInjected['t']
-  const injected = (): SubscriptionsSectionInjected => ({ rpc: connection.rpc, t })
+  // The dashboard button is offered only where the optional navigation exists;
+  // elsewhere the page has no route to open, so the section omits the button.
+  const injected = (): SubscriptionsSectionInjected => ({
+    rpc: connection.rpc,
+    t,
+    openUsageDashboard: panelNavigation(ctx) === undefined
+      ? undefined
+      : () => { panelNavigation(ctx)?.selectPanel(SUBSCRIPTIONS_PANEL_ID) },
+  })
   ctx.slots.inject('settings.section', () => ctx.slots.register({
     name: 'settings.section',
     id: 'subscriptions',
@@ -113,20 +139,50 @@ export function apply(ctx: ClientContext): void {
     name: 'settings.section.icon', id: 'subscriptions',
   }, SubscriptionNavIcon))
 
-  // Register the unified Subscriptions sidebar panel + main page (Top Tabs: Usage & Settings).
-  // Both calls stay dormant on older hosts that do not declare these slots.
+  // The unified Subscriptions page (Top Tabs: Usage & Settings) keeps its
+  // `main` registration unconditional so Settings → Subscriptions can open it
+  // even while the sidebar launcher is hidden. The page stays dormant on
+  // older hosts that do not declare the slot.
   const pageInjected = (): SubscriptionsPageInjected => ({ rpc: connection.rpc, t })
-  ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-    name: 'sidebar.panellist',
-    id: SUBSCRIPTIONS_PANEL_ID,
-    order: 20,
-    label: () => t('nav'),
-  }, SubscriptionNavIcon))
   ctx.slots.inject('main', () => ctx.slots.register({
     name: 'main',
     key: SUBSCRIPTIONS_PANEL_ID,
     inject: pageInjected,
   }, SubscriptionsPage))
+
+  // The launcher row follows a browser-local display preference: registering
+  // and unregistering through the returned disposer keeps the slot ledger in
+  // sync, including writes that arrive through another tab's storage event.
+  // Hiding while the page is open returns to the conversation instead of
+  // leaving the user on a panel with no launcher row to leave it.
+  ctx.effect(() => {
+    let disposeLauncher: (() => void) | undefined
+    const sync = (): void => {
+      const shown = readSidebarEntry() === 'shown'
+      if (shown === (disposeLauncher !== undefined)) return
+      if (shown) {
+        disposeLauncher = ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: SUBSCRIPTIONS_PANEL_ID,
+          order: 20,
+          label: () => t('nav'),
+        }, SubscriptionNavIcon))
+        return
+      }
+      disposeLauncher?.()
+      disposeLauncher = undefined
+      const navigation = panelNavigation(ctx)
+      if (navigation?.panelInfo.getSnapshot().activePanelId === SUBSCRIPTIONS_PANEL_ID) {
+        navigation.selectPanel(null)
+      }
+    }
+    const unsubscribe = subscribeSidebarEntry(sync)
+    sync()
+    return () => {
+      unsubscribe()
+      disposeLauncher?.()
+    }
+  }, 'dsh-plugin-subscriptions: sidebar launcher preference')
 
   // The image_generate keyed toolview owns how image calls render inline; its
   // gallery bytes ride the same channel through the injected loader. The
@@ -149,7 +205,7 @@ export function apply(ctx: ClientContext): void {
     inject: videoToolviewInjected,
   }, VideoGenerateToolview))
 
-  // The composer Speed toggle (codex fast tier) sits in the right tool row,
+  // The composer Speed toggle (Codex fast tier, Claude fast mode) sits in the right tool row,
   // just left of the model selector; the framework synthesizes its `t` seat
   // from `locale: NS`, and the inject face binds each session's RPC calls.
   // The current-model read rides ui-model-selection's `modelDirectories`
@@ -183,10 +239,21 @@ export function apply(ctx: ClientContext): void {
     }),
   }, SubscriptionUsageBadge))
 
+  // modelDirectories rejects addressed subagents, even continuable ones.
+  // Use the header for one-shot and continuable sessions identified by the
+  // session snapshot or session list. Root sessions keep the composer badge.
+  ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+    name: 'conversation.session.header.utilities',
+    id: 'subagent-subscription-usage',
+    order: 40,
+    locale: NS,
+    inject: () => ({ rpc: connection.rpc }),
+  }, SubagentSubscriptionUsageBadge))
+
   // The /fast slash command offers the same Standard/Fast choice as a popup.
   // `available` is synchronous and sees only the session id, so the command
   // stays listed everywhere; `options` throws the friendly gate when the
-  // session's current model is not a fast-capable codex model (the same
+  // session's current model is not a fast-capable codex or claude model (the same
   // in-popup error posture the /model contribution uses for its guards).
   ctx.inject(['commandUi'], (scope: ClientContext) => {
     const command = scope.get('commandUi') as CommandUiContract
@@ -208,7 +275,7 @@ export function apply(ctx: ClientContext): void {
           if (!state.visible) throw new Error(t('commandFastUnavailable'))
           return ([
             { id: 'standard', label: t('speedStandard'), detail: t('speedStandardDescription') },
-            { id: 'fast', label: t('speedFast'), detail: t('speedFastDescription') },
+            { id: 'fast', label: t('speedFast'), detail: t(fastDescriptionKey('fast', state.provider)) },
           ] as const).map(option => ({ ...option, active: option.id === state.tier }))
         },
         onSelect: async (option, session) => {

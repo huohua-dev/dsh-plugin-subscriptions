@@ -11,9 +11,10 @@
  * (the request itself is at fault and another account would fail alike).
  */
 
+import { ACCOUNT_SUSPENDED_CODE } from './common.js'
+import { GOOGLE_ALLOWANCE_LIMIT_CODE } from './google-ai-ultra-errors.js'
 import { CONTEXT_WINDOW_EXCEEDED_CODE, LlmError, QUOTA_EXCEEDED_CODE } from '@deepseek-ai/dsh-llm'
 import type { ProviderId } from '../auth/store.js'
-import { ACCOUNT_SUSPENDED_CODE } from './common.js'
 
 /** Registry key for one pool member. */
 export function memberKey(provider: ProviderId, account: string, model: string): string {
@@ -27,8 +28,6 @@ export function accountKey(provider: ProviderId, account: string): string {
 
 /** Default cooldown when a quota/rate failure carries no `retry-after`. */
 export const DEFAULT_QUOTA_COOLDOWN_MS = 5 * 60_000
-/** Short member-local backoff for an inconclusive Antigravity 429. Keep within DSH's default 60s retry ceiling. */
-const ANTIGRAVITY_UNHINTED_RATE_LIMIT_COOLDOWN_MS = 15_000
 /** Auth failures recheck after a day; a re-login clears the record immediately. */
 export const AUTH_COOLDOWN_MS = 24 * 60 * 60_000
 /** Transient server-side failures cool down briefly. */
@@ -45,24 +44,13 @@ export type PoolFailureAction =
 
 /**
  * Providers whose quota windows are model-scoped, so a quota failure on one
- * model says nothing about its siblings (Claude's Opus/Sonnet lanes;
- * Antigravity's per-model quotas, whose 429 names the exhausted model and
- * can disclose a reset 35 hours out that must not park its Gemini siblings).
- * Every other provider meters the account as a whole: one member hitting the
- * wall means its siblings on the SAME account would too, so the cooldown
- * parks the account (other accounts of the provider are unaffected).
+ * model says nothing about its siblings (for example, Claude’s Opus/Sonnet lanes).
  */
-const MODEL_SCOPED_QUOTA_PROVIDERS: ReadonlySet<ProviderId> = new Set(['claude', 'antigravity'])
+const MODEL_SCOPED_QUOTA_PROVIDERS: ReadonlySet<ProviderId> = new Set(['claude'])
 
 /** The `retry-after` an adapter propagated through `httpLlmError`, when any. */
 function retryAfterMs(error: LlmError): number | undefined {
   return error.failure.providerRetryAfterMs
-}
-
-/** A bare Antigravity 429 may be transient; it does not establish a subscription reset. */
-export function isUnhintedAntigravityThrottle(error: LlmError, provider: ProviderId): boolean {
-  return provider === 'antigravity' && error.code === 'RATE_LIMIT' && error.failure.status === 429
-    && retryAfterMs(error) === undefined
 }
 
 /**
@@ -81,27 +69,20 @@ export function isUnhintedAntigravityThrottle(error: LlmError, provider: Provide
 export function classifyPoolFailure(error: unknown, provider: ProviderId): PoolFailureAction {
   if (!(error instanceof LlmError)) return { action: 'throw' }
   switch (error.code) {
+    case GOOGLE_ALLOWANCE_LIMIT_CODE: {
+      const cooldownMs = retryAfterMs(error)
+      return cooldownMs === undefined ? { action: 'switch' }
+        : { action: 'switch', cooldownMs, reason: error.code, scope: 'account' }
+    }
     case QUOTA_EXCEEDED_CODE:
     case 'RATE_LIMIT':
       return {
         action: 'switch',
-        cooldownMs: isUnhintedAntigravityThrottle(error, provider)
-          ? ANTIGRAVITY_UNHINTED_RATE_LIMIT_COOLDOWN_MS
-          : retryAfterMs(error) ?? DEFAULT_QUOTA_COOLDOWN_MS,
+        cooldownMs: retryAfterMs(error) ?? DEFAULT_QUOTA_COOLDOWN_MS,
         reason: error.code,
         scope: MODEL_SCOPED_QUOTA_PROVIDERS.has(provider) ? 'member' : 'account',
       }
     case ACCOUNT_SUSPENDED_CODE:
-      // A ToS ban is a permanent state of the account, not a credential fault
-      // that a re-login clears, and retrying the same account can never succeed:
-      // only a Google appeal lifts it. The pool therefore has to park it exactly
-      // as it parks a rejected credential — switch away from every member of the
-      // account — while the surfaced code keeps the real reason visible. The
-      // cooldown deliberately stays AUTH_COOLDOWN_MS rather than something
-      // longer: nothing here can tell a banned account from one whose appeal
-      // succeeded, and a day-long park is already long enough that the member is
-      // not retried within a session.
-      return { action: 'switch', cooldownMs: AUTH_COOLDOWN_MS, reason: error.code, scope: 'account' }
     case 'AUTH':
     case 'INVALID_CREDENTIAL':
     case 'MISSING_CREDENTIAL':
@@ -161,13 +142,22 @@ export class PoolHealthRegistry {
 
   /** Whether one registry key is clear right now. */
   isAvailable(key: string, now = Date.now()): boolean {
+    return this.activeRecord(key, now) === undefined
+  }
+
+  /** The reason and recovery time for one key, while its cooldown is active. */
+  coolingRecord(key: string, now = Date.now()): CoolingRecord | undefined {
+    const record = this.activeRecord(key, now)
+    return record === undefined ? undefined : { key, ...record }
+  }
+
+  private activeRecord(key: string, now: number): HealthRecord | undefined {
     const record = this.records.get(key)
-    if (record === undefined) return true
-    if (record.unavailableUntil <= now) {
+    if (record !== undefined && record.unavailableUntil <= now) {
       this.records.delete(key)
-      return true
+      return undefined
     }
-    return false
+    return record
   }
 
   /** Park a member for `cooldownMs`; a longer existing cooldown wins. */

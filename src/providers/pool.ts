@@ -25,9 +25,10 @@ import type { ProviderId } from '../auth/store.js'
 import type { AccountAwareAdapter } from './accounts.js'
 import type { ConcretePoolMember, PoolDefinition, PoolMemberRef } from './pool-family.js'
 import { poolKey } from './pool-family.js'
-import { accountKey, classifyPoolFailure, isUnhintedAntigravityThrottle, memberKey, PoolHealthRegistry } from './pool-health.js'
+import { accountKey, classifyPoolFailure, memberKey, PoolHealthRegistry } from './pool-health.js'
 import type { MemberQuota, PoolUsageTracker } from './pool-usage.js'
 import { llmErrorFromFailure, withAbortSignal } from './common.js'
+import { allowanceDecision, GOOGLE_ALLOWANCE_LIMIT_CODE } from './google-ai-ultra-errors.js'
 import { streamAccountWithReplay, type RequestEndObserver } from './replay.js'
 
 /** Member-selection strategy: plain priority failover or quota-aware scheduling. */
@@ -50,8 +51,6 @@ export interface PoolAdapterOptions {
   /** User-configured extra picker entries (heterogeneous fallbacks), by pool id. */
   tiers: Record<string, PoolMemberRef[]>
   onWarn: (message: string) => void
-  /** Excludes opted-out providers, including from explicit tiers and previously prepared calls. */
-  providerEnabled?: (provider: ProviderId) => boolean
   /** Usage tracking: told about every member attempt that reported usage, failed ones included. */
   onRequestEnd?: RequestEndObserver
 }
@@ -106,8 +105,7 @@ export class PoolAdapter extends LlmAdapter {
   private usable(pools: Map<string, PoolDefinition>): Map<string, PoolDefinition> {
     const result = new Map<string, PoolDefinition>(pools)
     for (const [id, definition] of [...result]) {
-      const kept = definition.members.filter(member => this.options.adapters[member.provider] !== undefined
-        && this.options.providerEnabled?.(member.provider) !== false)
+      const kept = definition.members.filter(member => this.options.adapters[member.provider] !== undefined)
       if (kept.length === 0) result.delete(id)
       else if (kept.length < definition.members.length) result.set(id, { ...definition, members: kept })
     }
@@ -271,7 +269,6 @@ export class PoolAdapter extends LlmAdapter {
     let tried = 0
     for (const member of candidates) {
       options.signal?.throwIfAborted()
-      if (this.options.providerEnabled?.(member.provider) === false) continue
       const adapter = this.options.adapters[member.provider]
       if (adapter === undefined) continue
       tried += 1
@@ -366,7 +363,6 @@ export class PoolAdapter extends LlmAdapter {
   ): Promise<ConcretePoolMember[]> {
     const usable = members.filter(member =>
       this.options.adapters[member.provider] !== undefined
-      && this.options.providerEnabled?.(member.provider) !== false
       && this.options.health.isMemberAvailable(member.provider, member.account, member.model))
     if (usable.length === 0) return []
     const quotas = new Map<ConcretePoolMember, MemberQuota>(
@@ -440,6 +436,8 @@ export class PoolAdapter extends LlmAdapter {
     tried = 0,
   ): LlmError {
     const now = Date.now()
+    const allowance = this.allowanceExhausted(model, pool, now, last === undefined ? undefined : failures.get(last))
+    if (allowance !== undefined) return allowance
     const reasons = pool.flatMap(member => {
       const blocker = this.options.health.memberBlocker(member.provider, member.account, member.model, now)
       const failure = blocker?.failure ?? failures.get(member)
@@ -473,16 +471,14 @@ export class PoolAdapter extends LlmAdapter {
     }
     const { failure } = selected
     const { retryAfterMs } = earliest
-    const localBackoff = isUnhintedAntigravityThrottle(earliest.failure, earliest.member.provider)
     let message = tried > 0
       ? `pool "${model}" exhausted: ${tried} of ${pool.length} member(s) failed;`
         + ` ${selected.member === last ? 'last ' : ''}${memberLabel(selected.member)} (${selected.detail})`
-      : `pool "${model}" exhausted: ${localBackoff ? 'no member is currently eligible' : 'every member is cooling down'};`
+      : `pool "${model}" exhausted: every member is cooling down;`
         + ` ${selected.key} (${selected.detail})`
     if (retryAfterMs !== undefined) {
       const wait = formatDuration(retryAfterMs)
-      if (localBackoff) message += `; local backoff: retry in ${wait} (no provider reset time)`
-      else message += tried > 0 ? `; earliest member recovers in ${wait}` : ` recovers in ${wait}`
+      message += tried > 0 ? `; earliest member recovers in ${wait}` : ` recovers in ${wait}`
     }
     const allQuota = reasons.length === pool.length && reasons.every(item => item.failure.code === QUOTA_EXCEEDED_CODE)
     if (allQuota) {
@@ -499,6 +495,32 @@ export class PoolAdapter extends LlmAdapter {
       code: failure.code,
       ...retryAfterMs === undefined ? {} : { providerRetryAfterMs: retryAfterMs },
     }, { cause: failure })
+  }
+
+  /**
+   * The exhausted-pool error when EVERY account of the pool is parked on its
+   * Google AI Ultra monthly allowance: the allowance guidance (reset
+   * countdown, API-key link) instead of a generic cooldown, as one account
+   * would answer. Undefined when any account is not at that limit.
+   */
+  private allowanceExhausted(model: string, pool: ConcretePoolMember[], now: number, last?: LlmError): LlmError | undefined {
+    const accounts = new Set(pool.map(member => accountKey(member.provider, member.account)))
+    const health = this.options.health
+    if (accounts.size === 0
+      || ![...accounts].every(key => health.coolingRecord(key, now)?.reason === GOOGLE_ALLOWANCE_LIMIT_CODE)) return undefined
+    const cooling = health.earliestRecoveryRecord(accounts, now)
+    if (cooling === undefined) return undefined
+    const retryAfterMs = Math.max(cooling.unavailableUntil - now, 1)
+    const allowance = allowanceDecision(retryAfterMs / 1000)
+    const message = `pool "${model}" exhausted. ${allowance.message}`
+    this.options.onWarn(message)
+    return llmErrorFromFailure({
+      message,
+      code: allowance.code,
+      providerRetryAfterMs: retryAfterMs,
+      status: last?.failure.status ?? allowance.status,
+      ...last?.failure.requestId === undefined ? {} : { requestId: last.failure.requestId },
+    }, last === undefined ? undefined : { cause: last })
   }
 }
 

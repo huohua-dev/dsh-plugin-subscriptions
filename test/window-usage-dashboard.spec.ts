@@ -144,11 +144,11 @@ test('buildUsageDashboard deduplicates overlapping 5h, weekly, and scoped window
     }),
   ]
 
-  // Antigravity uses disjoint model-family scopes — both must contribute without loss.
-  const agEntries: WindowUsageEntry[] = [
+  // Disjoint model scopes both contribute to the provider total.
+  const scopedEntries: WindowUsageEntry[] = [
     makeEntry({
       id: 'ag-gemini',
-      provider: 'antigravity',
+      provider: 'grok',
       account: 'acct-ag',
       kind: 'weekly',
       scope: 'gemini-pro',
@@ -159,7 +159,7 @@ test('buildUsageDashboard deduplicates overlapping 5h, weekly, and scoped window
     }),
     makeEntry({
       id: 'ag-claude',
-      provider: 'antigravity',
+      provider: 'grok',
       account: 'acct-ag',
       kind: 'weekly',
       scope: 'claude',
@@ -176,15 +176,14 @@ test('buildUsageDashboard deduplicates overlapping 5h, weekly, and scoped window
     providers: [
       { provider: 'codex', entries: codexEntries, loggedIn: [{ key: 'acct-1', label: 'a1@test.dev' }], observed: () => [], preTracking: { state: 'unavailable' }, errors: [] },
       { provider: 'claude', entries: claudeEntries, loggedIn: [{ key: 'acct-c1', label: 'c1@test.dev' }], observed: () => [], preTracking: { state: 'unavailable' }, errors: [] },
-      { provider: 'grok', entries: [], loggedIn: [], observed: () => [], preTracking: { state: 'unavailable' }, errors: [] },
-      { provider: 'antigravity', entries: agEntries, loggedIn: [{ key: 'acct-ag', label: 'ag@test.dev' }], observed: () => [], preTracking: { state: 'unavailable' }, errors: [] },
+      { provider: 'grok', entries: scopedEntries, loggedIn: [{ key: 'acct-ag', label: 'ag@test.dev' }], observed: () => [], preTracking: { state: 'unavailable' }, errors: [] },
     ],
   }, { range: '7d' })
 
   // Expected deduplicated totals:
   // Codex: acct-1 (1000+300+150=1450, reasoning 75) + acct-2 (500+100=600) = 2050
   // Claude: opus (200+100+50+25=375, reasoning 40) + sonnet (300+100=400) = 775
-  // Antigravity: gemini (700+300=1000, reasoning 100) + sonnet (250+50=300) = 1300
+  // Grok: gemini (700+300=1000, reasoning 100) + sonnet (250+50=300) = 1300
   // Grand total = 2050 + 775 + 1300 = 4125 (reasoning = 215, NOT added to totalTokens!)
   assert.equal(res.summary.totalTokens, 4125)
   assert.equal(res.summary.inputTokens, 1000 + 500 + 200 + 300 + 700 + 250)
@@ -201,7 +200,7 @@ test('buildUsageDashboard deduplicates overlapping 5h, weekly, and scoped window
   const bucket = res.daily.find(d => d.date === day)
   assert.ok(bucket)
   assert.equal(bucket.totalTokens, 4125)
-  assert.deepEqual(bucket.byProvider, { codex: 2050, claude: 775, antigravity: 1300 })
+  assert.deepEqual(bucket.byProvider, { codex: 2050, claude: 775, grok: 1300 })
 
   // Models sorted descending by totalTokens; shares sum to 1.
   assert.equal(res.models[0]?.model, 'gpt-5.4')
@@ -211,7 +210,7 @@ test('buildUsageDashboard deduplicates overlapping 5h, weekly, and scoped window
   // Provider breakdown sorted descending.
   assert.deepEqual(res.providerBreakdown.map(p => [p.provider, p.totalTokens]), [
     ['codex', 2050],
-    ['antigravity', 1300],
+    ['grok', 1300],
     ['claude', 775],
   ])
 
@@ -226,6 +225,62 @@ test('buildUsageDashboard deduplicates overlapping 5h, weekly, and scoped window
   assert.ok(res.activeWindows.some(w => w.provider === 'codex' && w.account === 'acct-1' && w.kind === '5h'))
   assert.ok(res.activeWindows.some(w => w.provider === 'codex' && w.account === 'acct-1' && w.kind === 'weekly'))
   assert.ok(res.activeWindows.some(w => w.provider === 'claude' && w.kind === 'weekly' && w.scope === 'opus'))
+})
+
+test('Kimi monthly windows stay distinct across restart and Qwen cycles contribute request tokens', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'usage-cn-cycles-'))
+  let clock = NOW - HOUR_MS
+  const stores: WindowStore[] = []
+  const open = async (): Promise<WindowStore> => {
+    const store = new WindowStore({ dir, now: () => clock, saveDelayMs: 2 ** 30, advanceIntervalMs: 2 ** 30 })
+    stores.push(store)
+    await store.ready
+    return store
+  }
+  t.after(async () => {
+    for (const store of stores.reverse()) await store.dispose()
+    await rm(dir, { recursive: true, force: true })
+  })
+  const store = await open()
+  const month = { kind: 'other', durationMs: 30 * DAY_MS, usedPercent: 55, resetsAt: NOW + DAY_MS } as const
+  const code = { ...month, label: 'Code', usedPercent: 25 }
+  const week = { kind: 'weekly', durationMs: 7 * DAY_MS, usedPercent: 25, resetsAt: NOW + DAY_MS } as const
+  const kimi = { supported: true, windows: [month, code] }
+  store.observe('kimi', 'k', kimi, clock)
+  store.observe('qwen', 'q', { supported: true, windows: [month, week] }, clock)
+  store.recordRequest({
+    provider: 'kimi', account: 'k', model: 'k3', finishedAt: clock + 1,
+    chunk: { type: 'usage', usage: { inputTokens: 100, outputTokens: 10 } },
+  })
+  store.recordRequest({
+    provider: 'qwen', account: 'q', model: 'qwen3.8-max', finishedAt: clock + 1,
+    chunk: { type: 'usage', usage: { inputTokens: 200, outputTokens: 20 } },
+  })
+  clock += 2
+  store.observe('kimi', 'k', { ...kimi, windows: [code, month] }, clock)
+  await store.dispose()
+  clock = NOW
+  const restarted = await open()
+  const service = new UsageService({ store: restarted })
+  const controller = createUsageHistoryController(service,
+    async provider => provider === 'kimi' ? [{ key: 'k' }] : provider === 'qwen' ? [{ key: 'q' }] : [],
+    () => clock)
+  const { view } = await controller.accountUsage({ provider: 'kimi', account: 'k', kind: 'monthly', label: 'Code' })
+  assert.deepEqual(view.kinds, [{ kind: 'monthly' }, { kind: 'monthly', label: 'Code' }])
+  assert.equal(view.window?.quotaUsedPercent, 25)
+  assert.equal(view.window?.models.k3?.inputTokens, 100)
+
+  const dashboard = await controller.usageDashboard({ range: '7d' })
+  assert.deepEqual(dashboard.providerBreakdown.map(row => [row.provider, row.totalTokens]), [['qwen', 220], ['kimi', 110]])
+  const kimiCycles = dashboard.activeWindows.filter(cycle => cycle.provider === 'kimi')
+  assert.deepEqual(kimiCycles.map(cycle => [cycle.kind, cycle.scope, cycle.label, cycle.totalTokens, cycle.quotaUsedPercent]), [
+    ['monthly', undefined, undefined, 110, 55], ['monthly', undefined, 'Code', 110, 25],
+  ])
+  assert.notEqual(kimiCycles[0]?.id, kimiCycles[1]?.id)
+  assert.deepEqual(dashboard.activeWindows.filter(cycle => cycle.provider === 'qwen').map(cycle => [cycle.kind, cycle.totalTokens]), [
+    ['weekly', 220], ['monthly', 220],
+  ])
+  assert.equal(dashboard.heatmap.find(day => day.date === '2026-11-23')?.totalTokens, 330)
 })
 
 test('range filtering (7d/30d/90d/all), 182-day heatmap, and provider/account filtering work cleanly', () => {
@@ -380,6 +435,7 @@ test('end-to-end UsageService + UsageHistoryController + RPC usageDashboard & cl
     {
       status: async () => ({ busy: false, accounts: [] }),
       login: async () => ({ authorizeUrl: 'https://example.invalid' }),
+      saveKey: async () => {},
       manual: async () => {},
       cancel: async () => {},
       logout: async () => {},
@@ -559,4 +615,127 @@ test('quotaCycles exposes current open cycles first, recent historical cycles ne
   }
   assert.equal(hist[0]?.quotaUsedPercent, (44 * 2) % 100)
   assert.equal(hist[0]?.quotaPeakPercent, Math.min(100, (44 * 2) % 100 + 5))
+})
+
+test('pre-tracking daily history joins the all-accounts dashboard, not a single account', () => {
+  // Tracking started on 2026-11-20, after these sessions.
+  const laterStart = Date.UTC(2026, 10, 20, 0, 0, 0)
+  const preTracking = {
+    state: 'stored' as const,
+    total: {
+      v: 2 as const,
+      trackingStartedAt: laterStart,
+      days: {
+        '2026-11-18': { 'gpt-5.4': counts(1000, 100) },
+        '2026-01-01': { 'gpt-5.4-mini': counts(50) },
+      },
+      models: { 'gpt-5.4': counts(1000, 100), 'gpt-5.4-mini': counts(50) },
+    },
+  }
+  const ledger = makeEntry({
+    id: 'ledger',
+    provider: 'codex',
+    account: 'acct-1',
+    kind: 'weekly',
+    status: 'open',
+    countedFrom: Date.UTC(2026, 10, 22, 8),
+    resetsAt: Date.UTC(2026, 10, 25, 0),
+    models: { 'gpt-5.4': counts(300, 100) },
+    days: { '2026-11-22': { 'gpt-5.4': counts(300, 100) } },
+  })
+  const build = (account: string): ReturnType<typeof buildUsageDashboard> => buildUsageDashboard({
+    now: NOW,
+    trackingStartedAt: laterStart,
+    providers: [
+      { provider: 'codex', entries: [ledger], loggedIn: [{ key: 'acct-1', label: 'a1@test.dev' }], observed: () => [], preTracking, errors: [] },
+    ],
+  }, { range: 'all', account })
+
+  const all = build('all')
+  assert.equal(all.summary.totalTokens, 1550)
+  assert.equal(all.summary.activeModels, 2)
+  assert.equal(all.summary.activeDays, 3)
+  assert.equal(all.summary.activeAccounts, 1, 'earlier history invents no account')
+  assert.equal(all.daily.find(day => day.date === '2026-11-18')?.totalTokens, 1100)
+  assert.equal(all.daily.find(day => day.date === '2026-01-01')?.totalTokens, 50)
+  assert.equal(all.daily.find(day => day.date === '2026-11-22')?.totalTokens, 400)
+  assert.equal(all.heatmap.find(day => day.date === '2026-11-18')?.totalTokens, 1100)
+  assert.equal(all.heatmap.find(day => day.date === '2026-01-01'), undefined, 'older than the heatmap window')
+  assert.equal(all.models.find(model => model.model === 'gpt-5.4-mini')?.totalTokens, 50)
+  assert.equal(all.models.find(model => model.model === 'gpt-5.4')?.totalTokens, 1500)
+  assert.equal(all.providers[0]?.totalTokens, 1550)
+  // The account row keeps only what is attributed to it.
+  assert.equal(all.providers[0]?.accounts[0]?.totalTokens, 400)
+
+  const one = build('acct-1')
+  assert.equal(one.summary.totalTokens, 400, 'a single account cannot show unattributed history')
+  assert.equal(one.summary.activeModels, 1)
+  assert.equal(one.summary.activeDays, 1)
+  assert.equal(one.models.some(model => model.model === 'gpt-5.4-mini'), false)
+  assert.equal(one.daily.some(day => day.date === '2026-11-18' || day.date === '2026-01-01'), false)
+  assert.equal(one.daily.find(day => day.date === '2026-11-22')?.totalTokens, 400)
+})
+
+test('pre-tracking usage on the tracking-start day adds to that day instead of replacing the ledger', () => {
+  const start = Date.UTC(2026, 10, 20, 0, 0, 0)
+  const preTracking = {
+    state: 'stored' as const,
+    total: {
+      v: 2 as const,
+      trackingStartedAt: start,
+      days: { '2026-11-20': { 'gpt-5.4': counts(10) } },
+      models: { 'gpt-5.4': counts(10) },
+    },
+  }
+  const ledger = makeEntry({
+    id: 'same-day',
+    provider: 'codex',
+    account: 'acct-1',
+    kind: '5h',
+    status: 'open',
+    countedFrom: start,
+    models: { 'gpt-5.4': counts(5) },
+    days: { '2026-11-20': { 'gpt-5.4': counts(5) } },
+  })
+  const res = buildUsageDashboard({
+    now: NOW,
+    trackingStartedAt: start,
+    providers: [
+      { provider: 'codex', entries: [ledger], loggedIn: [{ key: 'acct-1' }], observed: () => [], preTracking, errors: [] },
+    ],
+  }, { range: 'all' })
+
+  assert.equal(res.summary.totalTokens, 15)
+  assert.equal(res.daily.find(day => day.date === '2026-11-20')?.totalTokens, 15)
+})
+
+
+test('pre-tracking days are ignored when the provider is cleared', () => {
+  const start = Date.UTC(2026, 10, 20, 0, 0, 0)
+  const clearedAt = Date.UTC(2026, 10, 21, 0, 0, 0)
+  const res = buildUsageDashboard({
+    now: NOW,
+    trackingStartedAt: start,
+    providers: [{
+      provider: 'codex',
+      entries: [],
+      loggedIn: [],
+      observed: () => [],
+      clearedAt,
+      preTracking: {
+        state: 'stored',
+        total: {
+          v: 2,
+          trackingStartedAt: start,
+          days: { '2026-11-18': { 'gpt-5.4': counts(100) } },
+          models: { 'gpt-5.4': counts(100) },
+        },
+      },
+      errors: [],
+    }],
+  }, { range: 'all', provider: 'codex' })
+
+  assert.equal(res.summary.totalTokens, 0)
+  assert.equal(res.daily.length, 0)
+  assert.equal(res.cleared, true)
 })

@@ -234,34 +234,6 @@ test('quotaFor: exhaustion applies only to the requested model, even after a fet
   assert.equal((await tracker.quotaFor({ ...MEMBER, model: 'claude-sonnet-5' })).exhausted, undefined)
 })
 
-test('quotaFor: an exact model-id scope applies only to that id, not to a longer id sharing the prefix', async () => {
-  const member = { provider: 'antigravity' as const, account: 'a1', model: 'gemini-3.1-pro' }
-  const tracker = new PoolUsageTracker(
-    (provider: ProviderId, account: string) =>
-      provider === member.provider && account === member.account
-        ? async () => ({ supported: true, windows: [
-          { kind: 'weekly', scope: 'gemini-3.1-pro', scopeExact: true, usedPercent: 100 },
-        ] })
-        : undefined,
-  )
-  assert.equal((await tracker.quotaFor(member)).exhausted, true, 'the scoped model is exhausted')
-  assert.equal(
-    (await tracker.quotaFor({ ...member, model: 'gemini-3.1-pro-high' })).exhausted,
-    undefined,
-    'a longer id sharing the prefix keeps its own quota',
-  )
-  assert.equal(
-    (await tracker.quotaFor({ ...member, model: 'gemini-30-pro' })).exhausted,
-    undefined,
-    'an unrelated id is unaffected',
-  )
-  assert.equal(
-    (await tracker.quotaFor({ ...member, model: 'gemini-3' })).exhausted,
-    undefined,
-    'a shorter id that prefixes the scope is unaffected too',
-  )
-})
-
 test('quotaFor: a family scope still applies to every model in that family', async () => {
   const member = { provider: 'claude' as const, account: 'a1', model: 'claude-opus-5' }
   const tracker = new PoolUsageTracker(
@@ -384,30 +356,6 @@ test('normalized urgency uses total duration, never guesses from time to reset',
   assert.equal(normalizedWindowUrgency({kind: 'other', usedPercent: 25, durationMs: hour}, now), 0.75)
   assert.equal(score(hour, -1), 1000)
   assert.equal(score(hour, -1, 100), 0)
-})
-
-test('Antigravity grouped pools respect exhausted concrete variant quotas', async () => {
-  const usage: ProviderUsage = { supported: true, windows: [
-    { kind: 'other', scope: 'gemini-4-argon-high', scopeExact: true, usedPercent: 100 },
-    { kind: 'other', scope: 'claude-opus-5-5-medium', usedPercent: 20 },
-  ] }
-  const tracker = new PoolUsageTracker(() => async () => usage)
-  const member = { provider: 'antigravity' as const, account: 'test', model: 'gemini-4-argon' }
-  assert.equal((await tracker.quotaFor(member)).available, false)
-  assert.equal((await tracker.quotaFor({ ...member, model: 'claude-opus-5-5' })).available, true)
-})
-
-test('shared Antigravity Gemini quotas also constrain Argon and retain explicit extra limits', async () => {
-  const tracker = new PoolUsageTracker(() => async () => ({ supported: true, windows: [
-    { kind: 'weekly', scope: 'Gemini Models', usedPercent: 100 },
-    { kind: 'session', scope: 'Claude and GPT models', usedPercent: 100 },
-    { kind: 'weekly', scope: 'Gemini 4 Argon', usedPercent: 33 },
-  ] }))
-  const member = { provider: 'antigravity' as const, account: 'test', model: 'gemini-3.8-flash' }
-  assert.equal((await tracker.quotaFor(member)).available, false)
-  assert.equal((await tracker.quotaFor({ ...member, model: 'claude-opus-5-5' })).available, false)
-  assert.equal((await tracker.quotaFor({ ...member, model: 'gpt-oss-120b' })).available, false)
-  assert.equal((await tracker.quotaFor({ ...member, model: 'gemini-4-argon' })).available, false)
 })
 
 test('display snapshots preserve timestamps across failure/expiry and leave routing snapshots untouched', async () => {

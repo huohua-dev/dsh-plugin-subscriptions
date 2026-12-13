@@ -16,7 +16,8 @@ import { buildAccountPools, poolKey } from '../src/providers/pool-family.js'
 import type { PoolDefinition, PoolMemberRef, ProviderPoolSource } from '../src/providers/pool-family.js'
 import { accountKey, memberKey, PoolHealthRegistry } from '../src/providers/pool-health.js'
 import { PoolUsageTracker } from '../src/providers/pool-usage.js'
-import { httpLlmError, OAuthEndpointError } from '../src/providers/common.js'
+import { OAuthEndpointError } from '../src/providers/common.js'
+import { allowanceDecision, GOOGLE_ALLOWANCE_LIMIT_CODE, googleAiUltraLlmError } from '../src/providers/google-ai-ultra-errors.js'
 import type { ProviderUsage } from '../src/providers/common.js'
 import type { ProviderId } from '../src/auth/store.js'
 import type { AccountAwareAdapter } from '../src/providers/accounts.js'
@@ -40,45 +41,6 @@ test('prepared pools dispatch only members whose capabilities were resolved', as
   pool.invalidate()
   await collect(prepared.stream(OPTIONS))
   assert.deepEqual(adapter.accounts, ['a2'])
-})
-
-test('disabling a tier member prevents quota refreshes and requests even on a prepared tier', async () => {
-  const codex = new FakeAdapter(() => serveOk('codex'))
-  const antigravity = new FakeAdapter(() => serveOk('antigravity'))
-  let enabled = true
-  const lookups: ProviderId[] = []
-  const pool = new PoolAdapter({
-    adapters: { codex, antigravity }, health: new PoolHealthRegistry(),
-    usage: new PoolUsageTracker(provider => async () => {
-      lookups.push(provider)
-      return { supported: true, windows: [] }
-    }),
-    strategy: 'priority', switchMargin: 2, defaultAccount: async () => 'account',
-    providerEnabled: provider => provider !== 'antigravity' || enabled,
-    families: async () => new Map(), onWarn: () => {},
-    tiers: { m: [{ provider: 'codex', model: 'm' }, { provider: 'antigravity', model: 'backup' }] },
-  })
-  const prepared = await pool.prepareCall('codex', 'm')
-  enabled = false
-  pool.invalidate()
-  await collect(prepared.stream(OPTIONS))
-  assert.deepEqual(lookups, ['codex'])
-  assert.equal(codex.calls, 1)
-  assert.equal(antigravity.calls, 0)
-})
-
-for (const withUsage of [false, true]) test(`pool handles terminal failure before content (usage=${withUsage}) like a thrown failure`, async () => {
-  const adapter = new FakeAdapter(async function* (_options, account) {
-    if (account === 'a1') {
-      if (withUsage) yield { type: 'usage', usage: { inputTokens: 1, outputTokens: 0 } }
-      yield { type: 'finish', reason: { kind: 'error', failure: { code: 'EMPTY_RESPONSE', message: 'empty' } } }
-    } else yield* serveOk()
-  })
-  const { pool } = makePool({ codex: adapter })
-  const chunks = await collect(pool.stream(OPTIONS))
-  assert.deepEqual(adapter.accounts, ['a1', 'a2'])
-  assert.equal(chunks.at(-1)?.type, 'finish')
-  assert.ok(chunks.some(chunk => chunk.type === 'text-delta' && chunk.text === 'hi'))
 })
 
 test('pool preserves external terminal failure code and provider facts', async () => {
@@ -918,57 +880,39 @@ test('stream: an exhausted pool throws RATE_LIMIT with the earliest recovery hin
   )
 })
 
-for (const remainingAfterThrottle of [80, 0]) {
-  test(`Antigravity bare 429 retries after local backoff, respecting refreshed quota (${remainingAfterThrottle}% left)`, async t => {
-    t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
-    const model = 'gemini-3.8-flash'
-    const options = { ...OPTIONS, provider: 'antigravity', model }
-    const failure = await httpLlmError(Response.json({ error: {
-      code: 429, message: 'Resource has been exhausted (e.g. check quota).', status: 'RESOURCE_EXHAUSTED',
-    } }, { status: 429 }), 'Antigravity API')
-    assert.equal(failure.code, 'RATE_LIMIT')
-    assert.equal(failure.failure.providerRetryAfterMs, undefined)
-    let backedOff = false
-    let polls = 0
-    const antigravity = new FakeAdapter(() => backedOff ? serveOk() : serveFail(failure))
-    const { pool, health } = makePool({ antigravity }, {
-      families: new Map([[poolKey('antigravity', model), { members: [
-        { provider: 'antigravity', account: 'a1', model },
-        { provider: 'antigravity', account: 'a2', model },
-      ] }]]),
-      usage: (_provider, account) => async () => {
-        polls++
-        const remaining = backedOff ? account === 'a1' ? remainingAfterThrottle : 0 : 80
-        return windowUsage(100 - remaining, 60_000)
-      },
-    })
-    const attempt = async () => collect((await pool.prepareCall('antigravity', model)).stream(options))
-    await assert.rejects(attempt, (error: unknown) => {
+test('Google pool skips exhausted accounts across models and preserves monthly allowance guidance', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
+  const provider = 'google-ai-ultra'
+  const waitSeconds = 3 * 86_400 + 4 * 3600
+  let lastAccountExhausted = false
+  const adapter = new FakeAdapter((_options, account) => account === 'a1' || lastAccountExhausted
+    ? serveFail(googleAiUltraLlmError(allowanceDecision(waitSeconds))) : serveOk())
+  const families = new Map<string, PoolDefinition>(['primary-model', 'sibling-model'].map(model => [
+    poolKey(provider, model), { members: ['a1', 'a2'].map(account => ({ provider, account, model })) },
+  ]))
+  const { pool, health } = makePool({ [provider]: adapter }, { families })
+  await collect(pool.stream({ ...OPTIONS, provider, model: 'primary-model' }))
+  assert.deepEqual(adapter.accounts, ['a1', 'a2'])
+  assert.equal(health.isMemberAvailable(provider, 'a1', 'sibling-model'), false)
+  assert.equal(health.isMemberAvailable(provider, 'a2', 'sibling-model'), true)
+  health.markUnavailable(memberKey(provider, 'a1', 'sibling-model'), 60_000, 'SERVER')
+  lastAccountExhausted = true
+
+  for (const model of ['sibling-model', 'primary-model']) {
+    await assert.rejects(collect(pool.stream({ ...OPTIONS, provider, model })), (error: unknown) => {
       assert.ok(error instanceof LlmError)
-      assert.equal(error.code, 'RATE_LIMIT')
+      assert.equal(error.code, GOOGLE_ALLOWANCE_LIMIT_CODE)
       assert.equal(error.failure.status, 429)
-      assert.equal(error.failure.providerRetryAfterMs, 15_000)
-      assert.match(error.message, /local backoff.*15s.*no provider reset time/i)
+      assert.equal(error.failure.providerRetryAfterMs, waitSeconds * 1000)
+      assert.match(error.message, /You've reached your monthly Google AI Ultra allowance in third-party apps\./)
+      assert.match(error.message, /It resets in 3d 4h\./)
+      assert.match(error.message, /Use a Gemini API key \(https:\/\/aistudio\.google\.com\/apikey\) or wait for it to reset\./)
+      assert.doesNotMatch(error.message, /switch.*model|https:\/\/ai\.dev\/ultra|upgrade/i)
       return true
     })
-    t.mock.timers.tick(1_000)
-    await assert.rejects(attempt, /local backoff.*14s.*no provider reset time/i)
-    assert.deepEqual(antigravity.accounts, ['a1', 'a2'], 'fail over, but do not send another request while cooling')
-    assert.equal(polls, 2)
-    assert.equal(health.isMemberAvailable('antigravity', 'a1', 'gemini-4-argon'), true)
-
-    t.mock.timers.tick(14_000)
-    backedOff = true
-    if (remainingAfterThrottle > 0) {
-      assert.ok((await attempt()).some(chunk => chunk.type === 'text-delta'))
-      assert.deepEqual(antigravity.accounts, ['a1', 'a2', 'a1'])
-    } else {
-      await assert.rejects(attempt, { code: 'QUOTA' })
-      assert.deepEqual(antigravity.accounts, ['a1', 'a2'], 'do not generate after subscriptions are known exhausted')
-    }
-    assert.equal(polls, 4, 'check both accounts’ quota again before retrying')
-  })
-}
+  }
+  assert.deepEqual(adapter.accounts, ['a1', 'a2', 'a2'], 'cooling members are skipped before contacting the adapter')
+})
 
 test('Codex stream overload preserves the reported seconds through pool exhaustion', async t => {
   const now = Date.now()

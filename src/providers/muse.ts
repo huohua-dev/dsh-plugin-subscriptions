@@ -164,6 +164,7 @@ export function museDeviceFlow(): DeviceFlowSpec {
     deviceCodeUrl: MUSE_DEVICE_CODE_URL,
     tokenUrl: MUSE_DEVICE_TOKEN_URL,
     headers: { 'user-agent': MUSE_LAUNCHER_USER_AGENT },
+    preferCompleteUri: true,
     brand: 'Meta',
   }
 }

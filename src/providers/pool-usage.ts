@@ -10,7 +10,6 @@
  * `quota_aware` strategy therefore prefers the highest-urgency member, which
  * over time converges on every window hitting zero right at its reset.
  */
-import { antigravityModelId, antigravityQuotaApplies } from '../antigravity-model-id.js'
 
 import { isMissingOrInvalidCredential, OAuthEndpointError } from './common.js'
 import type { ProviderUsage, UsageWindow } from './common.js'
@@ -313,21 +312,12 @@ function cooldownFor(error: unknown, defaultTtlMs: number): number {
 /**
  * Whether a window constrains this model: unscoped windows always do; a
  * model-scoped window (Claude's Opus/Sonnet lanes) applies when its scope
- * names the model family. An exact Antigravity scope cannot claim a longer
- * model ID. Used by the router and the usage tracker so both agree.
+ * names the model family. Exported for the usage window tracker, which
+ * places request counts by the same rule routing scores quota by.
  */
-export function windowApplies(window: Pick<UsageWindow, 'scope' | 'scopeExact'>, model: string, provider: ProviderId): boolean {
+export function windowApplies(window: Pick<UsageWindow, 'scope'>, model: string, provider: ProviderId): boolean {
   if (window.scope === undefined) return true
-  const scope = window.scope.toLowerCase()
-  const candidate = model.toLowerCase()
-  if (window.scopeExact === true) {
-    // An exact concrete variant also constrains its synthetic selector row,
-    // never a sibling variant or a longer wire ID (fork eab2807).
-    return candidate === scope || provider === 'antigravity'
-      && antigravityModelId(scope) !== scope && candidate === antigravityModelId(scope)
-  }
-  if (provider === 'antigravity') return antigravityQuotaApplies(scope, candidate)
-  return candidate.includes(scope)
+  return model.toLowerCase().includes(window.scope.toLowerCase())
 }
 
 /** Dimensionless urgency for the opt-in strategy. Missing timing adds no reset bonus. */

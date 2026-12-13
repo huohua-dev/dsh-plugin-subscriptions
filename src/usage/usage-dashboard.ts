@@ -5,6 +5,10 @@
  * accounts without double-counting overlapping quota windows (e.g. a request
  * counted in both `5h` and `weekly`, or `weekly` + `weekly (scope: opus)`).
  *
+ * Usage from before tracking started has no account: its daily sums are added
+ * only when every account is shown (`account === 'all'`), while the
+ * per-account series and quota cycles stay ledger-only.
+ *
  * Deduplication rule per `(provider, account, day, model)`:
  * - Within one `(kind, scope)` series, entries are sequential windows; summing
  *   all `id`-deduplicated visible entries in that series gives that series'
@@ -14,7 +18,7 @@
  *   canonical series per `(provider, account, day, model)` (highest total
  *   tokens, preferring unscoped `weekly > 5h > monthly > pending` on ties), so
  *   overlapping 5h + weekly windows never double-count, while disjoint
- *   model-family scopes (e.g. Antigravity's Gemini vs Claude pools) each
+ *   model-family scopes each
  *   contribute their own models without loss.
  */
 import { USAGE_TRACKED_PROVIDERS, type TrackedProvider } from './constants.js'
@@ -23,7 +27,7 @@ import { summarizeStored, type StoredSummary } from './service.js'
 import { combineModels, type DaySums, type ModelSums } from './usage-schema.js'
 import type { LoggedInAccount } from './usage-rpc.js'
 import type { ObservedWindow, TokenCounts, WindowUsageEntry } from './window-tracker.js'
-import { allWindowsOf, VIEW_KINDS, type ViewKind, type ViewMarker, type ViewWindow } from './window-view.js'
+import { allWindowsOf, VIEW_KINDS, windowOptionKey, type KindOption, type ViewKind, type ViewMarker, type ViewWindow } from './window-view.js'
 
 export const DASHBOARD_RANGES = ['7d', '30d', '90d', 'all'] as const
 export type DashboardRange = typeof DASHBOARD_RANGES[number]
@@ -104,15 +108,13 @@ export interface DashboardActiveWindowModel extends TokenTotals {
 
 export type DashboardCycleModel = DashboardActiveWindowModel
 
-export interface DashboardActiveWindow extends TokenTotals {
-  /** Stable unique key for React lists (`${provider}:${account}:${kind}:${scope ?? ''}:${countedFrom}`). */
+export interface DashboardActiveWindow extends TokenTotals, KindOption {
+  /** Stable unique key for React lists. */
   id: string
   provider: TrackedProvider
   account: string
   accountLabel?: string
   loggedIn: boolean
-  kind: ViewKind
-  scope?: string
   window0: boolean
   /** True for currently open/active cycles (`status === 'open'`); false for recent closed/ended-early historical cycles. */
   isCurrent: boolean
@@ -283,7 +285,7 @@ function betterCandidate(a: SeriesCandidate, b: SeriesCandidate): boolean {
 
 /**
  * Deduplicate daily per-model counts for one account across overlapping
- * `(kind, scope)` series.
+ * `(kind, scope, label)` series.
  */
 function deduplicateAccountDays(entries: readonly (WindowUsageEntry & { kind: ViewKind })[]): DaySums {
   interface SeriesBucket {
@@ -294,7 +296,7 @@ function deduplicateAccountDays(entries: readonly (WindowUsageEntry & { kind: Vi
   const bySeries = new Map<string, SeriesBucket>()
   for (const entry of entries) {
     if (entry.days === undefined) continue
-    const key = `${entry.kind}\u0000${entry.scope ?? ''}`
+    const key = windowOptionKey(entry)
     let bucket = bySeries.get(key)
     if (bucket === undefined) {
       bucket = { kind: entry.kind, ...entry.scope === undefined ? {} : { scope: entry.scope }, days: new Map() }
@@ -420,6 +422,8 @@ export function buildUsageDashboard(
     accounts: ProcessedAccount[]
     clearedAt?: number
     preTracking: PreTrackingStatus
+    /** Daily sums from before tracking started; no account can be named for them. */
+    preTrackingDays: DaySums
     observed: (account: string) => readonly ObservedWindow[]
   }
 
@@ -484,6 +488,7 @@ export function buildUsageDashboard(
       accounts,
       ...clearedAt === undefined ? {} : { clearedAt },
       preTracking,
+      preTrackingDays: clearedAt === undefined && preTracking.state === 'stored' ? preTracking.total.days : {},
       observed,
     })
   }
@@ -507,14 +512,17 @@ export function buildUsageDashboard(
   const providerRangeTotals = new Map<TrackedProvider, number>()
   for (const p of processedProviders) {
     let total = 0
-    for (const acct of p.accounts) {
-      for (const [date, models] of Object.entries(acct.days)) {
+    const addDays = (days: DaySums): void => {
+      for (const [date, models] of Object.entries(days)) {
         if (fixedStartDate !== undefined && (date < fixedStartDate || date > todayUtc)) continue
         for (const counts of Object.values(models)) {
           total += counts.inputTokens + counts.outputTokens + counts.cacheReadTokens + counts.cacheWriteTokens
         }
       }
     }
+    for (const acct of p.accounts) addDays(acct.days)
+    // The provider pill counts the whole provider, and earlier history belongs to no account.
+    addDays(p.preTrackingDays)
     providerRangeTotals.set(p.provider, total)
   }
 
@@ -536,54 +544,66 @@ export function buildUsageDashboard(
   let earliestFilteredDate: string | undefined
   let latestFilteredDate: string | undefined
 
+  const accumulate = (
+    provider: TrackedProvider,
+    account: string | undefined,
+    date: string,
+    models: ModelSums,
+  ): void => {
+    const inHeatmap = date >= heatmapStartDate && date <= todayUtc
+    const inRange = fixedStartDate === undefined ? true : (date >= fixedStartDate && date <= todayUtc)
+
+    for (const [model, counts] of Object.entries(models)) {
+      const totals = countsToTotals(counts)
+      if (totals.totalTokens <= 0 && totals.reasoningTokens <= 0) continue
+
+      if (inHeatmap) {
+        accumulateDay(heatmapAccumulators, date, provider, model, totals)
+      }
+
+      if (inRange) {
+        if (earliestFilteredDate === undefined || date < earliestFilteredDate) earliestFilteredDate = date
+        if (latestFilteredDate === undefined || date > latestFilteredDate) latestFilteredDate = date
+        accumulateDay(rangeAccumulators, date, provider, model, totals)
+        addTotals(summaryTotals, totals)
+
+        if (totals.totalTokens > 0) {
+          activeModelsSet.add(`${provider}\u0000${model}`)
+          activeDaysSet.add(date)
+          // Earlier history has no account, so it never adds one.
+          if (account !== undefined) activeAccountsSet.add(`${provider}\u0000${account}`)
+        }
+
+        const modelKey = `${provider}\u0000${model}`
+        let modelBucket = modelTotalsMap.get(modelKey)
+        if (modelBucket === undefined) {
+          modelBucket = { provider, model, totals: emptyTotals() }
+          modelTotalsMap.set(modelKey, modelBucket)
+        }
+        addTotals(modelBucket.totals, totals)
+
+        let providerBucket = providerBreakdownMap.get(provider)
+        if (providerBucket === undefined) {
+          providerBucket = { totals: emptyTotals(), models: new Set(), accounts: new Set() }
+          providerBreakdownMap.set(provider, providerBucket)
+        }
+        addTotals(providerBucket.totals, totals)
+        if (totals.totalTokens > 0) {
+          providerBucket.models.add(model)
+          if (account !== undefined) providerBucket.accounts.add(account)
+        }
+      }
+    }
+  }
+
   for (const p of matchedProviders) {
     for (const acct of p.accounts) {
       if (filterAccount !== 'all' && acct.key !== filterAccount) continue
-      for (const [date, models] of Object.entries(acct.days)) {
-        const inHeatmap = date >= heatmapStartDate && date <= todayUtc
-        const inRange = fixedStartDate === undefined ? true : (date >= fixedStartDate && date <= todayUtc)
-
-        for (const [model, counts] of Object.entries(models)) {
-          const totals = countsToTotals(counts)
-          if (totals.totalTokens <= 0 && totals.reasoningTokens <= 0) continue
-
-          if (inHeatmap) {
-            accumulateDay(heatmapAccumulators, date, p.provider, model, totals)
-          }
-
-          if (inRange) {
-            if (earliestFilteredDate === undefined || date < earliestFilteredDate) earliestFilteredDate = date
-            if (latestFilteredDate === undefined || date > latestFilteredDate) latestFilteredDate = date
-            accumulateDay(rangeAccumulators, date, p.provider, model, totals)
-            addTotals(summaryTotals, totals)
-
-            if (totals.totalTokens > 0) {
-              activeModelsSet.add(`${p.provider}\u0000${model}`)
-              activeDaysSet.add(date)
-              activeAccountsSet.add(`${p.provider}\u0000${acct.key}`)
-            }
-
-            const modelKey = `${p.provider}\u0000${model}`
-            let modelBucket = modelTotalsMap.get(modelKey)
-            if (modelBucket === undefined) {
-              modelBucket = { provider: p.provider, model, totals: emptyTotals() }
-              modelTotalsMap.set(modelKey, modelBucket)
-            }
-            addTotals(modelBucket.totals, totals)
-
-            let providerBucket = providerBreakdownMap.get(p.provider)
-            if (providerBucket === undefined) {
-              providerBucket = { totals: emptyTotals(), models: new Set(), accounts: new Set() }
-              providerBreakdownMap.set(p.provider, providerBucket)
-            }
-            addTotals(providerBucket.totals, totals)
-            if (totals.totalTokens > 0) {
-              providerBucket.models.add(model)
-              providerBucket.accounts.add(acct.key)
-            }
-          }
-        }
-      }
+      for (const [date, models] of Object.entries(acct.days)) accumulate(p.provider, acct.key, date, models)
+    }
+    // The before-tracking days belong to no account: only the "all accounts" view can show them.
+    if (filterAccount === 'all') {
+      for (const [date, models] of Object.entries(p.preTrackingDays)) accumulate(p.provider, undefined, date, models)
     }
   }
 
@@ -648,7 +668,8 @@ export function buildUsageDashboard(
       ...totals,
       share: winTotals.totalTokens > 0 ? totals.totalTokens / winTotals.totalTokens : 0,
     }))
-    const cycleId = `${provider}:${acct.key}:${win.kind}:${win.scope ?? ''}:${win.countedFrom}`
+    const baseId = `${provider}:${acct.key}:${win.kind}:${win.scope ?? ''}:${win.countedFrom}`
+    const cycleId = win.label === undefined ? baseId : `${baseId}:${encodeURIComponent(win.label)}`
     return {
       id: cycleId,
       provider,
@@ -657,6 +678,7 @@ export function buildUsageDashboard(
       loggedIn: acct.loggedIn,
       kind: win.kind,
       ...win.scope === undefined ? {} : { scope: win.scope },
+      ...win.label === undefined ? {} : { label: win.label },
       window0: win.window0,
       isCurrent: win.status === 'open',
       ...win.startsAt === undefined ? {} : { startsAt: win.startsAt },
@@ -707,7 +729,7 @@ export function buildUsageDashboard(
     if (kindDiff !== 0) return kindDiff
     const scopePresence = Number(a.scope !== undefined) - Number(b.scope !== undefined)
     if (scopePresence !== 0) return scopePresence
-    return (a.scope ?? '').localeCompare(b.scope ?? '')
+    return (a.scope ?? '').localeCompare(b.scope ?? '') || (a.label ?? '').localeCompare(b.label ?? '')
   }
 
   activeWindows.sort((a, b) => {

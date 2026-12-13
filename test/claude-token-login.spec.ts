@@ -94,12 +94,12 @@ class Scripted extends SubscriptionsAuthController {
   }
 }
 
-function makeController(flows = new OAuthFlowManager(), enabled = true): Scripted {
+function makeController(flows = new OAuthFlowManager()): Scripted {
   const holder: { controller?: Scripted } = {}
   const controller = new Scripted(
     flows, new DeviceFlowManager(),
     (provider, account) => { holder.controller?.changes.push([provider, account]) },
-    () => undefined, {}, () => undefined, undefined, {}, {}, undefined, undefined, {}, () => enabled,
+    () => undefined, {}, () => undefined,
   )
   holder.controller = controller
   return controller
@@ -264,13 +264,6 @@ test('a token that cannot be written leaves the browser attempt under way, and s
   } finally {
     await controller.cancel('claude')
   }
-}))
-
-test('importToken honours the provider switch', () => inIsolatedHome(async () => {
-  const controller = makeController(new OAuthFlowManager(), false)
-  await assert.rejects(controller.importToken('claude', TOKEN), /disabled/)
-  await assert.rejects(controller.manual('claude', TOKEN), /disabled/)
-  assert.deepEqual(controller.asked, [])
 }))
 
 test('a login action landing while the token is being checked supersedes the import', () => inIsolatedHome(async () => {

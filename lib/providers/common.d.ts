@@ -50,7 +50,7 @@ export declare function llmErrorFromFailure(failure: LlmError['failure'], option
  * real reason the account was rejected.
  */
 export declare const ACCOUNT_SUSPENDED_CODE: ConstructorParameters<typeof LlmError>[1];
-/** Optional per-call hooks {@link httpLlmError} uses to read a rate-limit window. */
+/** Optional per-call hooks {@link httpLlmError} uses to read a rate-limit window or diagnostic headers. */
 export interface HttpLlmErrorOptions {
     /**
      * The calling provider's reader for the instant its rate-limit window
@@ -61,6 +61,13 @@ export interface HttpLlmErrorOptions {
     rateLimitReset?: RateLimitResetReader;
     /** Diagnostic sink for a 429 that disclosed no reset instant this code recognizes. */
     onWarn?: (message: string) => void;
+    /**
+     * Non-secret response header carrying a provider-issued request id (e.g.
+     * `x-github-request-id` for Copilot). When present and non-empty, attached
+     * to `LlmError.failure.requestId` and included in the error message for
+     * diagnostics.
+     */
+    requestIdHeader?: string;
 }
 /**
  * Build an LlmError from a non-2xx provider response, mapping the status to a
@@ -82,6 +89,8 @@ export interface IdleWatchdog {
     readonly signal: AbortSignal;
     /** Reset the idle timer (call on every received SSE event). */
     pulse(): void;
+    /** Pause during deliberate retry backoff. */
+    pause(): void;
     /** Stop the timer and detach from the caller signal. */
     stop(): void;
     /** Whether the last abort came from idle expiry rather than caller cancellation. */
@@ -149,8 +158,8 @@ export interface TokenManagerOptions<S extends TimedSession> {
     /** Refresh this long before `expiresAt`. */
     preemptMs: number;
     load(): Promise<S | undefined>;
-    save(session: S): Promise<void>;
-    remove(): Promise<void>;
+    save(session: S, attempted: S): Promise<void>;
+    remove(attempted?: S): Promise<void>;
     /** Perform the provider's refresh-token grant. */
     refresh(session: S): Promise<S>;
     /** Whether a refresh failure is permanent (re-login required). */
@@ -209,13 +218,8 @@ export interface UsageWindow {
     kind: 'session' | 'weekly' | 'other';
     /** Model scope for model-specific windows (e.g. `Opus`), when the provider names one. */
     scope?: string;
-    /**
-     * Whether `scope` names one exact model id rather than a model family.
-     * Antigravity scopes a window by the exact id it belongs to; Claude names a
-     * family (`Opus`). An exact scope must match the model id as a whole — the
-     * quota of `gemini-3` says nothing about `gemini-3.1-pro`.
-     */
-    scopeExact?: boolean;
+    /** Display name for a distinct quota window of the same kind and model scope. */
+    label?: string;
     /** Percent of the window already consumed (0–100). */
     usedPercent: number;
     /** Total window length when known from provider telemetry (not time left until reset). */
@@ -242,6 +246,13 @@ export interface CreditBalance {
     balance?: string;
     /** True when the backend says credit spending itself is blocked. */
     overageLimitReached?: boolean;
+    /**
+     * What `balance` counts: provider credits (Codex, Qwen Token Plan) or real
+     * money (Kimi Extra Usage). Absent means credits, preserving prior callers.
+     */
+    unit?: 'credit' | 'currency';
+    /** ISO 4217 code when `unit` is currency and the provider names one. */
+    currency?: string;
 }
 /** Subscription usage of one provider, as served by the `usage` RPC endpoint. */
 export interface ProviderUsage {
@@ -307,12 +318,6 @@ export interface DiscoveredModel {
     inputModalities?: ('text' | 'image')[];
     /** Claude-specific: which extended-thinking wire shape this model accepts. */
     thinkingType?: 'enabled' | 'adaptive';
-    /** Antigravity's selectable roster and fixed SKU thinking settings. */
-    antigravity?: {
-        visible: boolean;
-        thinkingLevel?: 'LOW' | 'MEDIUM' | 'HIGH';
-        thinkingBudget?: number;
-    };
     /** Codex-specific: the catalog advertises a fast (priority) service tier. */
     fastTier?: boolean;
     /** Copilot-specific: which upstream protocol the model's endpoints speak. */
@@ -419,6 +424,8 @@ export declare class ModelCatalogCache {
      * @returns the last-known models, or `undefined` when nothing has been stored.
      */
     lastKnown(): readonly DiscoveredModel[] | undefined;
+    /** Restore the saved catalog without contacting the provider. */
+    restoreLastKnown(): Promise<readonly DiscoveredModel[] | undefined>;
     /** Load the persisted snapshot once; a fetch or invalidate that landed first wins. */
     private ensureSeeded;
     /** Run (or join) the single in-flight fetch, updating memory and disk on success. */
@@ -427,10 +434,11 @@ export declare class ModelCatalogCache {
      * Return the cached catalog when fresh, otherwise fetch and cache it.
      * @param fetcher - performs the provider's model-list request.
      * @param preferCached - serve saved metadata; the startup/hourly job owns automatic refreshes.
-     * @returns the discovered models.
+     * @returns the discovered models, or undefined when discovery does not apply.
      * @throws the fetcher's failure (the `listModels` caller warns and falls back).
      */
     get(fetcher: () => Promise<DiscoveredModel[]>, preferCached?: boolean): Promise<readonly DiscoveredModel[]>;
+    get(fetcher: () => Promise<DiscoveredModel[] | undefined>, preferCached?: boolean): Promise<readonly DiscoveredModel[] | undefined>;
     /**
      * The models for capability resolution. A fresh cache answers directly; a
      * stale one answers immediately from the last-known catalog. Only the
@@ -440,7 +448,7 @@ export declare class ModelCatalogCache {
      * @returns the models, or `undefined` when nothing is known (the caller
      *   falls back to its static metadata). Never throws.
      */
-    resolve(fetcher: () => Promise<DiscoveredModel[]>): Promise<readonly DiscoveredModel[] | undefined>;
+    resolve(fetcher: () => Promise<DiscoveredModel[] | undefined>): Promise<readonly DiscoveredModel[] | undefined>;
     /** Drop the cached catalog (e.g. after a 401 proved the credential changed). */
     invalidate(): void;
 }

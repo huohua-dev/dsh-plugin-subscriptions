@@ -1,6 +1,6 @@
 /**
  * dsh-plugin-subscriptions: register OAuth-subscription LLM providers
- * (ChatGPT/Codex, Claude, Grok, GitHub Copilot, Google Antigravity, Meta Muse Code) on `ctx.llm`, and expose the `/subscriptions-auth`
+ * (ChatGPT/Codex, Claude, Grok, GitHub Copilot, Google AI Ultra, Kimi Code, GLM Coding Plan, Qwen, Meta Muse Code) on `ctx.llm`, and expose the `/subscriptions-auth`
  * RPC channel the web Settings page uses to run the logins. The token store
  * lives at `~/.dsh/plugins/subscriptions/auth.json`; the channel registers only when
  * a host `connection` service exists, so headless compositions load fine.
@@ -15,11 +15,11 @@ import type { PromptCacheTtl } from './translate/anthropic.js';
 import type { CliVersion, NpmCliVersionCache } from './providers/npm-cli-version.js';
 export type { AccountPreferences, ProviderPreferences } from './provider-settings.js';
 import type { PoolMemberRef } from './providers/pool-family.js';
-import type { AntigravityRuntimeConfig } from './providers/antigravity.js';
+import type { GoogleAiUltraConfig } from './providers/google-ai-ultra-oauth.js';
 export type { ModelEntry, ProviderUsage, UsageWindow } from './providers/common.js';
 export type { RateLimitConfig, RateLimitWait } from './providers/rate-limit.js';
 export type { ProviderStatus } from './auth/rpc.js';
-export type { AntigravitySession, ClaudeSession, CodexSession, CopilotSession, GrokSession, MuseSession, ProviderId } from './auth/store.js';
+export type { GoogleAiUltraSession, ClaudeSession, CodexSession, CopilotSession, GrokSession, MuseSession, ProviderId } from './auth/store.js';
 export declare const name = "dsh-plugin-subscriptions";
 export declare const inject: string[];
 /** Default maximum provider idle time while one stream read is outstanding. */
@@ -67,16 +67,21 @@ export interface Config {
         claude?: ModelEntry[];
         grok?: ModelEntry[];
         copilot?: ModelEntry[];
-        antigravity?: ModelEntry[];
+        'google-ai-ultra'?: ModelEntry[];
+        kimi?: ModelEntry[];
+        glm?: ModelEntry[];
+        qwen?: ModelEntry[];
         muse?: ModelEntry[];
     };
-    /** Antigravity-specific OAuth and endpoint configuration. */
-    antigravity?: AntigravityRuntimeConfig & {
-        /** Google OAuth client id. May instead be supplied as ANTIGRAVITY_CLIENT_ID. */
-        clientId?: string;
-        /** Google OAuth client secret, when required by the client registration. */
-        clientSecret?: string;
+    /**
+     * GLM Coding Plan station. `bigmodel` (mainland, bigmodel.cn) is the
+     * default; `zai` targets the international z.ai account system. New logins follow this choice. Saved accounts keep their station.
+     */
+    glm?: {
+        station?: 'bigmodel' | 'zai';
     };
+    /** Google AI Ultra Desktop OAuth credentials and optional Interactions API base URL. */
+    googleAiUltra?: GoogleAiUltraConfig;
     /** Same-subscription account pools (and optional extra tier models). */
     pool?: {
         /** Enable account pooling (default true; needs ≥2 accounts of one provider). */

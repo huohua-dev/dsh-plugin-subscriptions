@@ -11,6 +11,7 @@ import type { RpcResult } from '../compat.js';
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import { type ProviderId } from './store.js';
 import type { ProviderUsage } from '../providers/common.js';
+import type { GoogleAiUltraCredentials } from '../providers/google-ai-ultra-oauth.js';
 import type { ProxyConfigView, ProxyDraft, ProxyInput, ProxyTestResult } from '../http.js';
 import type { CliVersion } from '../providers/npm-cli-version.js';
 import { type UsageHistoryController } from '../usage/usage-rpc.js';
@@ -26,7 +27,7 @@ export declare const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
  * Every endpoint {@link dispatch} answers; each gets one exact Fetch route.
  * Kept in one place so the route table and the switch cannot drift apart.
  */
-export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setProviderEnabled", "status", "login", "manual", "importToken", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "accountModelsTest", "modelDefaults", "setModelDefault", "usageDashboard", "accountUsage", "clearUsageHistory"];
+export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setGoogleOAuth", "status", "login", "saveKey", "manual", "importToken", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "accountModelsTest", "modelDefaults", "setModelDefault", "usageDashboard", "accountUsage", "clearUsageHistory"];
 /** Decoded image bytes returned by the `image` endpoint. */
 export interface ImageBytesResult {
     mediaType: string;
@@ -43,12 +44,12 @@ export type SpeedTier = 'standard' | 'fast';
 export interface SpeedState {
     /** Explicit session speed, or the subagent's model default when supplied. */
     tier: SpeedTier;
-    /** Codex model ids whose catalog advertises a fast tier. */
+    /** Model ids with fast mode: Codex models whose catalog advertises the fast tier, and Claude fast mode models. */
     fastModels: string[];
 }
 /** Session overrides plus persisted subagent model defaults. */
 export interface SpeedController {
-    /** Pass the current Codex model to resolve a subagent's default speed. */
+    /** Pass the current Codex or Claude model to resolve its remembered speed or a subagent default. */
     speed(sessionId: string, model?: string): Promise<SpeedState>;
     /** Set the session override and remember it for this model across restarts when supplied. */
     setSpeed(sessionId: string, tier: SpeedTier, model?: string): Promise<void>;
@@ -67,14 +68,20 @@ export interface AccountStatus {
     staticToken?: true;
     /** Whether direct (non-pool) routes serve this account. */
     isDefault: boolean;
+    /** Qwen only: whether a live console session for quota reads is linked. */
+    quotaLinked?: boolean;
 }
 /** Login state of one provider, as rendered by the Settings page. */
 export interface ProviderStatus {
     /** Saved picker visibility, attached by the status RPC from local preferences. */
     visibleModels?: string[];
     displayName?: string;
-    /** False when the provider is disabled by default and requires manual opt-in. */
-    enabled?: boolean;
+    /** Saved Settings override fields. The secret itself is write-only. */
+    oauthClientId?: string;
+    oauthClientSecretSet?: boolean;
+    oauthConfigured?: boolean;
+    oauthSource?: GoogleAiUltraCredentials['source'];
+    oauthError?: string;
     /** Whether a login attempt is currently waiting for its code. */
     busy: boolean;
     /** Logged-in accounts, default first. */
@@ -90,6 +97,8 @@ export interface ProviderStatus {
     };
     /** The last login error, shown until the next success. */
     detail?: string;
+    /** Qwen only: whether a console session for quota reads is linked. */
+    quotaLinked?: boolean;
     /** The CLI version this route presents (Codex, Claude), and where it came from. */
     clientVersion?: CliVersion;
 }
@@ -140,15 +149,18 @@ export interface ProviderAccountCatalog {
     unavailable?: boolean;
 }
 /** Provider and account preference operations behind providerSettings/setProviderSettings. */
+export type GoogleOAuthView = Pick<ProviderStatus, 'oauthClientId' | 'oauthClientSecretSet' | 'oauthConfigured' | 'oauthSource' | 'oauthError'>;
 export interface ProviderSettingsController {
     /** Local preferences only: status must not fetch a model catalog. */
     displayName?(provider: ProviderId): string | undefined;
     /** Local picker selection, without triggering model discovery. */
     visibleModels?(provider: ProviderId): string[] | undefined;
-    /** Local opt-in gate (Antigravity defaults to false). */
-    enabled?(provider: ProviderId): boolean;
-    /** Persist only the opt-in gate without overwriting other provider settings. */
-    setEnabled?(provider: ProviderId, enabled: boolean): Promise<void>;
+    googleOAuth?(): GoogleOAuthView;
+    setGoogleOAuth?(input: {
+        clientId?: string;
+        clientSecret?: string;
+        clear?: boolean;
+    }): Promise<void>;
     get(provider: ProviderId, force: boolean): Promise<unknown>;
     set(provider: ProviderId, settings: unknown): Promise<void>;
     /**
@@ -201,10 +213,16 @@ export interface AuthController {
      *   (copilot) also return the `userCode` the user types at that URL.
      * @throws when an attempt is already running for this provider.
      */
-    login(provider: ProviderId, method?: LoginMethod): Promise<{
+    login(provider: ProviderId, method?: LoginMethod, account?: string): Promise<{
         authorizeUrl: string;
         userCode?: string;
     }>;
+    /**
+     * Store one provider API key (Qwen 千问AI平台 has no OAuth). Other providers
+     * reject the call: their credentials come from the browser flow.
+     * @throws when the provider or key is not accepted.
+     */
+    saveKey(provider: ProviderId, key: string): Promise<void>;
     /**
      * Feed a pasted callback URL or bare code into the pending attempt. A Claude
      * paste that holds an `sk-ant-…` token is imported instead (see
@@ -224,7 +242,7 @@ export interface AuthController {
     /** Abort the pending attempt; a no-op when none is pending. */
     cancel(provider: ProviderId): Promise<void>;
     /** Delete one account's stored session. */
-    logout(provider: ProviderId, account: string): Promise<void>;
+    logout(provider: ProviderId, account: string, revoke?: boolean): Promise<void | string>;
     /** Pin the account direct (non-pool) routes serve. */
     setDefault(provider: ProviderId, account: string): Promise<void>;
     /**

@@ -35,8 +35,6 @@ export type PoolFailureAction = {
 } | {
     action: 'throw';
 };
-/** A bare Antigravity 429 may be transient; it does not establish a subscription reset. */
-export declare function isUnhintedAntigravityThrottle(error: LlmError, provider: ProviderId): boolean;
 /**
  * Classify a member failure. Quota and rate-limit failures cool down (using
  * the provider's own `retry-after` when sent, which is more accurate than
@@ -74,6 +72,9 @@ export declare class PoolHealthRegistry {
     isMemberAvailable(provider: ProviderId, account: string, model: string, now?: number): boolean;
     /** Whether one registry key is clear right now. */
     isAvailable(key: string, now?: number): boolean;
+    /** The reason and recovery time for one key, while its cooldown is active. */
+    coolingRecord(key: string, now?: number): CoolingRecord | undefined;
+    private activeRecord;
     /** Park a member for `cooldownMs`; a longer existing cooldown wins. */
     markUnavailable(key: string, cooldownMs: number, reason: string, now?: number, failure?: LlmError): void;
     /**

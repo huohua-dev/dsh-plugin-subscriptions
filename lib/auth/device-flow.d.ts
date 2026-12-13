@@ -1,35 +1,54 @@
 /** Static per-provider device-flow facts. */
 export interface DeviceFlowSpec {
-    /** OAuth App / GitHub App client id the device code is requested for. */
+    /** Public client id the device code is requested for. */
     clientId: string;
-    /** Scope string requested at device-code time; omitted from the request when absent. */
+    /** Scope string requested at device-code time (omitted when empty). */
     scope?: string;
     /** Device-code endpoint (e.g. `https://github.com/login/device/code`). */
     deviceCodeUrl: string;
     /** Token polling endpoint (e.g. `https://github.com/login/oauth/access_token`). */
     tokenUrl: string;
-    /** Extra headers sent on both device-flow endpoints (e.g. a client user agent). */
-    headers?: Record<string, string>;
+    /** Extra headers sent on both requests (device identity, user agent). */
+    headers?: Readonly<Record<string, string>>;
+    /** Open `verification_uri_complete` when the provider returns it. */
+    preferCompleteUri?: boolean;
     /** Brand named in the access-denied message (default: the provider route). */
     brand?: string;
     /** Fetch implementation (injectable for tests). */
     fetchFn?: typeof fetch;
 }
+/** The tokens a successful device grant released. */
+export interface DeviceTokenSet {
+    accessToken: string;
+    /** Present when the grant issued a refresh token (Kimi). */
+    refreshToken?: string;
+    /** Access-token lifetime in seconds, when reported. */
+    expiresIn?: number;
+    scope?: string;
+    tokenType?: string;
+}
 /** One in-flight device-flow login attempt. */
 export interface DeviceAttempt {
     /**
      * URL the user opens to authorize (e.g. `https://github.com/login/device`).
-     * The server's `verification_uri_complete` wins when it sent one: that page
-     * already carries the code, so the user only confirms it.
+     * With `preferCompleteUri`, the server's `verification_uri_complete` wins
+     * when it sent one: that page already carries the code, so the user only
+     * confirms it.
      */
     readonly verificationUrl: string;
     /** Short code the user types at the verification URL. */
     readonly userCode: string;
     /**
-     * Poll until GitHub releases the access token.
-     * @returns the GitHub OAuth access token; rejects on timeout, denial, or cancel.
+     * Poll until the provider releases the access token.
+     * @returns the OAuth access token; rejects on timeout, denial, or cancel.
      */
     waitToken(): Promise<string>;
+    /**
+     * Poll until the provider releases the full token set (refresh token
+     * included). Providers whose login mints a session from more than the
+     * access token use this instead of {@link waitToken}.
+     */
+    waitTokens(): Promise<DeviceTokenSet>;
     /** Abort the attempt; `waitToken` rejects with a cancellation error. */
     cancel(): void;
 }

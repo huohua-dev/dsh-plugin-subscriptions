@@ -1,5 +1,6 @@
 import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots';
 import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client';
+import type { SubscriptionsKey } from './locales.js';
 /** One session's speed choice: standard routing or the fast (priority) tier. */
 export type SpeedTier = 'standard' | 'fast';
 /** `speed` endpoint value, mirrored from the node half. */
@@ -7,10 +8,14 @@ export interface SpeedState {
     tier: SpeedTier;
     fastModels: string[];
 }
+/** Providers whose models can run in fast mode. */
+export declare const SPEED_PROVIDERS: readonly string[];
 /** What {@link SpeedSelect} renders from: visibility plus the current tier. */
 export interface SpeedSelectState {
     visible: boolean;
     model?: string;
+    /** Provider of the visible model; picks the fast tier's description. */
+    provider?: string;
     tier: SpeedTier;
 }
 /**
@@ -61,6 +66,8 @@ export type SpeedSelectProps = PropsRuntime<'conversation.input.right'> & Partia
 export declare function createSpeedLoader(connection: ConnectionHandle, models: () => ModelDirectoriesLike | undefined, sessionId: string): SpeedSelectInjected['loadSpeed'];
 /** The `setSpeed` half of the inject face: boolean outcome for the component's busy state. */
 export declare function createSpeedSetter(connection: ConnectionHandle, sessionId: string, models?: () => ModelDirectoriesLike | undefined): SpeedSelectInjected['setSpeed'];
+/** Locale key describing one tier; Claude fast mode bills usage credits, so it says so. */
+export declare function fastDescriptionKey(tier: SpeedTier, provider: string | undefined): SubscriptionsKey;
 /**
  * The composer Speed control: a trigger reading `速度 · 快速`/`速度 · 标准`
  * that opens a two-row menu (standard/fast with descriptions, check mark on

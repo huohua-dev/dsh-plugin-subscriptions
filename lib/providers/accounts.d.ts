@@ -75,8 +75,8 @@ export declare function unionAccountCatalogs(accounts: readonly string[], listOn
 export interface AccountStoreIo<S> {
     list(): Promise<AccountEntry<S>[]>;
     get(account?: string): Promise<S | undefined>;
-    save(account: string, session: S): Promise<void>;
-    remove(account: string): Promise<void>;
+    save(account: string, session: S, attempted?: S): Promise<void>;
+    remove(account: string, attempted?: S): Promise<void>;
     /** Resolve a legacy alias to the canonical account key. */
     resolve?(account: string): Promise<string>;
 }

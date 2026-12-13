@@ -1,6 +1,6 @@
 import type { DashboardActiveWindow } from '../usage/usage-dashboard.js';
 import { type Translate } from './usage-format.js';
-export type CycleKindFilter = 'all' | '5h' | 'weekly';
+export type CycleKindFilter = 'all' | '5h' | 'weekly' | 'monthly';
 interface Props {
     windows: readonly DashboardActiveWindow[];
     now?: number;

@@ -12,9 +12,7 @@ export declare function parseAccountModelId(id: string): {
     account: string;
     model: string;
 } | undefined;
-export declare function accountAllowsPool(preferences: AccountPreferences | undefined, model: string, provider?: ProviderId, models?: readonly {
-    id: string;
-}[]): boolean;
+export declare function accountAllowsPool(preferences: AccountPreferences | undefined, model: string): boolean;
 interface Options {
     provider: ProviderId;
     adapter: AccountAwareAdapter;
@@ -28,15 +26,11 @@ interface Options {
     discoveryTimeoutMs?: number;
     /** Usage tracking: told about every request this route serves on one account (pool requests report through the pool). */
     onRequestEnd?: RequestEndObserver;
-    /** Opt-in gate (Antigravity): false hides models and refuses dispatch without touching upstream. */
-    enabled?: () => boolean;
 }
 /** Keeps the registered route separate from raw adapters and pool member seams. */
 export declare class AccountPreferencesAdapter extends LlmAdapter {
     private readonly options;
     constructor(options: Options);
-    private isEnabled;
-    private disabledError;
     providerInfo(provider: string): LlmProviderInfo;
     providerRetryPolicy(provider: string): import("@deepseek-ai/dsh-llm").ResolvedRetryPolicy | undefined;
     private preference;

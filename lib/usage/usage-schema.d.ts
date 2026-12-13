@@ -44,15 +44,27 @@ export declare function sanitizeEntry(provider: TrackedProvider, value: unknown)
 /** A copy of one account's tracker state holding only {@link AccountState} keys, or `undefined` when invalid. */
 export declare function sanitizeAccount(provider: TrackedProvider, value: unknown): AccountState | undefined;
 /**
- * `<provider>/pre-tracking.json`: one provider's total from
- * before `trackingStartedAt`, per model. It holds the disjoint buckets only:
- * DSH logs never record the cache-write duration, so there is no
- * split, Claude included, and no account, session or per-event time.
+ * The sums of every day, per model.
+ */
+export declare function modelsOfDays(days: DaySums): ModelSums;
+/**
+ * `<provider>/pre-tracking.json`: one provider's usage from before
+ * `trackingStartedAt`, per UTC day and model. It holds the disjoint buckets
+ * only: DSH logs never record the cache-write duration, so there is no
+ * split, Claude included, and no account or session.
+ *
+ * A version 2 file stores only `days`; `models` is their sum, derived on read
+ * so the two can never disagree. A version 1 file (one total per model, no
+ * days) still reads, so its earlier-history total stays visible, and the scan
+ * runs again to fill in the days.
  */
 export interface PreTrackingTotal {
-    v: 1;
+    v: 1 | 2;
     /** The tracking start this total was folded up to (exclusive). */
     trackingStartedAt: number;
+    /** UTC day sums. Empty for a version 1 total, which stored only `models`. */
+    days: DaySums;
+    /** The provider's sums per model. */
     models: ModelSums;
 }
 /** Parse `pre-tracking.json`; `undefined` when it is not a valid total. */

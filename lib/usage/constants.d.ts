@@ -6,20 +6,13 @@
  */
 import { type ProviderId } from '../auth/store.js';
 import type { UsageWindow } from '../providers/common.js';
-/** Subscription routes with usage statistics: every provider except Copilot. */
-export type TrackedProvider = Exclude<ProviderId, 'copilot'>;
+export { WINDOW_LENGTH_MS } from './window-length.js';
+/** Subscription routes with usage statistics. */
+export type TrackedProvider = Exclude<ProviderId, 'copilot' | 'google-ai-ultra'>;
 /** Providers whose usage is tracked; the one list every provider check uses. */
 export declare const USAGE_TRACKED_PROVIDERS: readonly TrackedProvider[];
 /** Window kinds the view can show; `unclassified` stays hidden until its observed length classifies it. */
 export type WindowKind = '5h' | 'weekly' | 'monthly' | 'unclassified';
-/** Window lengths used for classification and the nominal start rule, in milliseconds. */
-export declare const WINDOW_LENGTH_MS: {
-    readonly fiveHour: number;
-    readonly weekly: number;
-    /** The monthly range is closed on both ends. */
-    readonly monthlyMin: number;
-    readonly monthlyMax: number;
-};
 /** Start rule 3: the nominal length of each kind that has one. Monthly has none. */
 export declare const NOMINAL_LENGTH_MS: Readonly<Partial<Record<WindowKind, number>>>;
 /** How a provider-reported window kind maps onto a tracker kind; `other` is classified by length. */
@@ -30,7 +23,7 @@ export declare const REPORTED_KIND: Readonly<Record<Exclude<UsageWindow['kind'],
  * `durationMs` from `currentPeriod.start`, so `resetsAt − durationMs` is the
  * disclosed start (rule 1). Codex reports `limit_window_seconds` (rule 2).
  * Muse reports `window_duration_mins` (rule 2). Claude sets `durationMs`
- * itself from fixed values (rule 3), so it is absent here, as is Antigravity.
+ * itself from fixed values, so it is nominal (rule 3) and absent here.
  */
 export declare const DISCLOSED_START_SOURCE: Readonly<Partial<Record<TrackedProvider, 'disclosed' | 'length'>>>;
 /** Kinds a Codex credit redeemed through the plugin resets at the redemption instant. */

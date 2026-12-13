@@ -36,6 +36,7 @@ export interface WindowUsageEntry {
     /** Set only on Window 0 entries. */
     window0?: 'tracking-start' | 'cleared';
     scope?: string;
+    label?: string;
     /** Absent on Window 0. */
     startsAt?: number;
     startSource: StartSource;
@@ -64,6 +65,7 @@ export interface WindowUsageEntry {
 export interface ObservedWindow {
     kind: WindowKind;
     scope?: string;
+    label?: string;
     /** False shows "reset time not reported". */
     resetReported: boolean;
     /** The disclosed or nominal length, when known. */
@@ -73,6 +75,7 @@ export interface ObservedWindow {
 export interface HeldSum {
     kind: WindowKind;
     scope?: string;
+    label?: string;
     countedFrom: number;
     lastAddedAt: number;
     models: Record<string, TokenCounts>;
@@ -81,12 +84,11 @@ export interface HeldSum {
 }
 /** One reported window of one account, followed across snapshots. Exported as a type so the store can validate restored state. */
 export interface SeriesState {
-    /** {@link seriesKey}: the provider's kind and scope; the identity of one reported window across snapshots. */
+    /** {@link seriesKey}: the identity of one reported window across snapshots. */
     key: string;
     kind: WindowKind;
     scope?: string;
-    /** Use the same exact-scope matching as account pool quotas. */
-    scopeExact?: boolean;
+    label?: string;
     resetReported: boolean;
     /** The disclosed or nominal length; an observed reset-to-reset length is not used for it. */
     lengthMs?: number;
@@ -105,10 +107,10 @@ export interface SeriesState {
     open?: string;
     /** End of the last real entry, when the series has no open entry . */
     lastEnd?: number;
-    held?: Omit<HeldSum, 'kind' | 'scope'>;
+    held?: Omit<HeldSum, 'kind' | 'scope' | 'label'>;
     /**
      * The account's latest snapshot did not report this window (a renamed
-     * scope, a model dropped from Antigravity's list, a bucket a provider
+     * scope, a model removed from a catalog, a bucket a provider
      * omits for one fetch). It keeps counting into whatever target it already
      * has, its open entry, open Window 0 or held sum, until that ends, so a
      * one-fetch omission loses nothing; it creates nothing new: no chained
@@ -297,7 +299,7 @@ export declare class WindowTracker {
     /**
      * Pair each window of a snapshot with the account's existing series.
      *
-     * A series is identified by the provider's kind and scope ({@link seriesKey}).
+     * A series is identified by the provider's kind, scope and label ({@link seriesKey}).
      * Keying by order or by disclosed class instead would re-key a series when
      * a provider reorders windows or starts or stops disclosing `durationMs`
      * (Grok's legacy billing never does), and the abandoned series would keep

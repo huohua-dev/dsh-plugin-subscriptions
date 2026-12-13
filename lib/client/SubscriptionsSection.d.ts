@@ -1,7 +1,10 @@
 import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client';
 import type { ProviderId } from '../auth/store.js';
 import type { TrackedProvider } from '../usage/constants.js';
+import type { GoogleOAuthView } from '../auth/rpc.js';
 import type { SubscriptionsKey } from './locales.js';
+import type { UsageWindow } from '../providers/common.js';
+export type { UsageWindow } from '../providers/common.js';
 export { callSubscriptionsAuth } from './subscriptions-rpc.js';
 /** Subscription provider ids, fixed by the node half's OAuth adapters. */
 export type SubscriptionProvider = ProviderId;
@@ -15,14 +18,14 @@ export interface AccountStatus {
     /** A Claude account made from a pasted token: it cannot refresh and may not read usage. */
     staticToken?: boolean;
     isDefault: boolean;
+    /** Qwen only: whether this account has a live console session for quota. */
+    quotaLinked?: boolean;
 }
 /** One provider's login state as answered by the `status` endpoint. */
-export interface ProviderStatus {
+export interface ProviderStatus extends GoogleOAuthView {
     /** Picker selection; absent follows discovery, [] hides all model quotas. */
     visibleModels?: string[];
     displayName?: string;
-    /** False when the provider is disabled by default and requires manual opt-in. */
-    enabled?: boolean;
     busy: boolean;
     accounts: AccountStatus[];
     /** Device-flow code the live attempt waits on, for the code card. */
@@ -31,6 +34,8 @@ export interface ProviderStatus {
         verificationUrl: string;
     };
     detail?: string;
+    /** Qwen only: whether a console session for quota reads is linked. */
+    quotaLinked?: boolean;
     /** The CLI version the route presents (Codex, Claude), and where it came from. */
     clientVersion?: {
         version: string;
@@ -44,13 +49,9 @@ export interface CreditBalance {
     unlimited: boolean;
     balance?: string;
     overageLimitReached?: boolean;
-}
-/** One rate-limit window as answered by the `usage` endpoint. */
-export interface UsageWindow {
-    kind: 'session' | 'weekly' | 'other';
-    scope?: string;
-    usedPercent: number;
-    resetsAt?: number;
+    /** 'currency' renders a money balance (Kimi Extra Usage); absent means credits. */
+    unit?: 'credit' | 'currency';
+    currency?: string;
 }
 /** `usage` endpoint value: the node half owns this shape. */
 export interface ProviderUsage {
@@ -114,6 +115,8 @@ export interface SubscriptionsSectionInjected {
     rpc: ConnectionHandle['rpc'];
     /** Section copy: translate a 'settings.subscriptions' key with `{name}` template params. */
     t: (key: SubscriptionsKey, params?: Record<string, unknown>) => string;
+    /** Selects the dashboard page; absent on hosts without the optional layout service. */
+    openUsageDashboard?: (() => void) | undefined;
 }
 /**
  * Props delivered by the slot outlet: the inject face spread flat (the
@@ -124,17 +127,19 @@ export type SubscriptionsSectionProps = Partial<SubscriptionsSectionInjected> & 
     hideUsageHint?: boolean;
     /** Expand section max-width comfortably when rendered inside the full-width sidebar page. */
     embedded?: boolean;
+    /** Close the Settings panel; the shell supplies it, embedded renders do not get one. */
+    close?: () => void;
 };
-/** Whether a provider is currently disabled via the opt-in gate (Antigravity defaults to false). */
-export declare function isProviderDisabled(status: ProviderStatus | undefined): boolean;
-/** Sort the visible provider names within connected, disconnected, and disabled groups. */
+/** Sort connected providers first, then by their display names. */
 export declare function sortedSubscriptionProviders(statuses: Partial<Record<SubscriptionProvider, ProviderStatus>>): {
     id: SubscriptionProvider;
     name: string;
 }[];
-/** Persistent risk & availability banner shown inside the Google Antigravity panel. */
-export declare function AntigravityRiskNotice({ t }: {
+export declare function GoogleOAuthSettings({ status, rpc, t, refresh }: {
+    status: ProviderStatus | undefined;
+    rpc: NonNullable<SubscriptionsSectionInjected['rpc']>;
     t: SubscriptionsSectionInjected['t'];
+    refresh: () => Promise<void>;
 }): import("react").JSX.Element;
 /** A device-flow code the page shows while the attempt waits for it. */
 export interface PendingDeviceCode {
@@ -217,6 +222,16 @@ export declare function shouldFetchModelDefaults(input: ModelDefaultsFetchInput)
  * @returns a signature string, stable across renders with equal accounts.
  */
 export declare function modelDefaultsSignature(statuses: Partial<Record<SubscriptionProvider, ProviderStatus>>): string;
+/** Allow one forced read of a previously unsupported account per linked period. */
+export declare function takeLinkedUsageRetry(retried: Set<string>, key: string, account: AccountStatus, usage: ProviderUsage | undefined, inflight: boolean): boolean;
+export declare function AccountAuthActions({ provider, account, busy, t, onQuotaLogin, onLogout }: {
+    provider: SubscriptionProvider;
+    account: AccountStatus;
+    busy: boolean;
+    t: SubscriptionsSectionInjected['t'];
+    onQuotaLogin: () => void;
+    onLogout: (revoke?: boolean) => void;
+}): import("react").JSX.Element;
 /**
  * Whether a provider's login attempt has settled, i.e. nothing is waiting on
  * the authorization server any more — the poll loop has served its purpose

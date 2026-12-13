@@ -30,6 +30,7 @@ export interface AccountUsagePayload {
     account?: string;
     kind?: ViewKind;
     scope?: string;
+    label?: string;
     at?: number;
 }
 export interface AccountUsageResponse {

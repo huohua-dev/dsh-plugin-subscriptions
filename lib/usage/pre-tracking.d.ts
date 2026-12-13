@@ -1,11 +1,14 @@
 import { type TrackedProvider } from './constants.js';
 import { type HostSessionLog, type HostSessionQuery } from './host-events.js';
-import { type ModelSums, type PreTrackingTotal } from './usage-schema.js';
+import { type DaySums, type ModelSums, type PreTrackingTotal } from './usage-schema.js';
 import { type UsageFileSystem } from './usage-files.js';
 export type { PreTrackingTotal } from './usage-schema.js';
 /** What the fold of a whole history gives. */
 export interface PreTrackingFold {
+    /** Totals per provider and model, the sum of `days`. */
     totals: Record<TrackedProvider, ModelSums>;
+    /** Totals per provider, UTC day and model. */
+    days: Record<TrackedProvider, DaySums>;
     /** Usage samples with no provider at all: in no total, reported as a diagnostic. */
     unattributed: number;
     /** Usage samples rejected whole: a bucket not a non-negative safe integer, or a sum past `MAX_SAFE_INTEGER`. */
@@ -33,14 +36,15 @@ export interface PreTrackingFold {
 export declare class PreTrackingFolder {
     private readonly trackingStartedAt;
     private readonly totals;
+    private readonly days;
     private unattributed;
     private invalid;
     constructor(trackingStartedAt: number);
     /** Fold one session's complete log. */
     add(log: HostSessionLog): void;
-    /** The totals so far. */
+    /** The totals so far: the daily sums, and their sum per model. */
     result(): PreTrackingFold;
-    /** The usage sample of an assistant settlement, with its slot and route; `undefined` for any other event or none. */
+    /** The usage sample of an assistant settlement, with its slot, route and event time; `undefined` for any other event or none. */
     private sampleOf;
     /**
      * dsh-token-meter's `tokenUsage` rule: a sample in the same (turn,
@@ -56,8 +60,12 @@ export declare class PreTrackingFolder {
      * @returns the slot held after the sample.
      */
     private place;
-    /** Add one sample to its provider's total; `undefined` when it was not added, {@link REJECTED} when it was rejected whole. */
+    /** Add one sample to its provider's daily and model totals; `undefined` when it was not added, {@link REJECTED} when it was rejected whole. */
     private count;
+    /** Put one counted sample back, into its day and into its provider's total. */
+    private addCounted;
+    /** Take one counted sample out again, dropping the day when its last model leaves. */
+    private removeCounted;
 }
 /** Fold a whole history at once (see {@link PreTrackingFolder}). */
 export declare function foldSessions(logs: Iterable<HostSessionLog>, trackingStartedAt: number): PreTrackingFold;

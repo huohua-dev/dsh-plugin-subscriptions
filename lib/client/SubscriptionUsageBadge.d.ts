@@ -10,18 +10,24 @@ export declare function usageBadgeIcon(icons: {
     IconDataOutlineRegular?: ComponentType;
     IconDataOutline16?: ComponentType;
 }): ComponentType;
+export type ModelSelection = {
+    provider: string;
+    model: string;
+};
 /** Injected dependencies (slot `inject`, session-bound). */
 export interface SubscriptionUsageBadgeInjected {
     /** Connection RPC caller to reach the `subscriptions-auth` endpoints. */
     rpc: ConnectionHandle['rpc'];
     /** Resolve the session's effective provider and model together. */
-    currentModel: () => Promise<{
-        provider: string;
-        model: string;
-    } | undefined>;
+    currentModel: () => Promise<ModelSelection | undefined>;
 }
 /** Props delivered by the slot outlet + inject + the locale seat. */
 export type SubscriptionUsageBadgeProps = PropsRuntime<'conversation.composer.dock'> & Partial<SubscriptionUsageBadgeInjected> & Partial<PropsLocale<'settings.subscriptions'>>;
+type BadgeProps = Pick<SubscriptionUsageBadgeProps, 'rpc' | 'currentModel' | 't'> & {
+    headerPlacement?: boolean;
+    /** Reactive selection when no model reader is supplied. */
+    selectedModel?: ModelSelection | undefined;
+};
 /** One logged-in account's usage windows, as listed in the expanded dialog. */
 export interface AccountUsageDisplay {
     /** Account key (the `usage` endpoint's `account` argument). */
@@ -48,7 +54,7 @@ export declare function CodexExhaustionNotice({ display, translate }: {
 }): import("react").JSX.Element | null;
 /** The account the collapsed pill reads: the default one, else the first listed. */
 export declare function pillAccountOf(d: ProviderUsageDisplay): AccountUsageDisplay;
-/** Connected accounts eligible for composer badge polling (skips disabled providers). */
+/** Connected accounts eligible for composer badge polling. */
 export declare function enabledBadgeRoster(providers: Partial<Record<SubscriptionProvider, ProviderStatus>>): {
     provider: SubscriptionProvider;
     account: AccountStatus;
@@ -69,25 +75,20 @@ export declare function createCurrentModelReader(models: () => ModelDirectoriesL
  */
 export declare function windowLabel(w: UsageWindow): string;
 /** Keep model quotas separate: matching percentages do not imply a shared pool. */
-export declare function prioritizeWindows(windows: readonly UsageWindow[], model?: string, provider?: SubscriptionProvider): UsageWindow[];
+export declare function prioritizeWindows(windows: readonly UsageWindow[], model?: string): UsageWindow[];
 /** Small previews keep a live model catalog from taking over the dialog. */
 export declare const WINDOW_PREVIEW_LIMIT = 4;
-export declare function previewWindows(windows: readonly UsageWindow[], model?: string, provider?: SubscriptionProvider): {
+export declare function previewWindows(windows: readonly UsageWindow[], model?: string): {
     shown: UsageWindow[];
     hidden: UsageWindow[];
 };
 /**
- * Bounded readout; Antigravity quotas belong to individual models, not the
- * account. The composer stats row is narrow, so the pill carries only the
+ * The composer stats row is narrow, so the pill carries only the
  * provider name and at most two percentages ("Gemini · 13% used / 15% used"):
  * the default/listed source, the window labels, the freshness note and the
  * remaining windows are all one click away in the dialog.
  */
-export declare function compactSegment(d: ProviderUsageDisplay, model?: string, t?: Translate, mode?: QuotaDisplayMode): string;
-type ModelSelection = {
-    provider: string;
-    model: string;
-};
+export declare function compactSegment(d: ProviderUsageDisplay, t?: Translate, mode?: QuotaDisplayMode): string;
 /**
  * Remember the most recent subscription in this view, including its model
  * scope, and drop it as soon as the session settles on a provider that is not
@@ -106,12 +107,18 @@ type Translate = (key: SubscriptionsKey, params?: Record<string, unknown>) => st
  * for the current model's provider, opening a dialog with every provider's
  * accounts and their windows, including unavailable telemetry.
  */
-export declare function SubscriptionUsageBadge({ rpc, currentModel, t }: SubscriptionUsageBadgeProps): import("react").JSX.Element;
+export declare function SubscriptionUsageBadge({ rpc, currentModel, selectedModel, t, headerPlacement, }: BadgeProps): import("react").JSX.Element | null;
+/** Details shown for each account in the expanded badge. */
+export declare function AccountUsageDetails({ provider, usage, failed, translate }: {
+    provider: SubscriptionProvider;
+    usage: ProviderUsage | undefined;
+    failed: boolean;
+    translate: Translate;
+}): import("react").JSX.Element;
 /** Preview each account independently; remaining visible quotas stay accessible. */
-export declare function AccountWindows({ windows, model, provider, translate, mode }: {
+export declare function AccountWindows({ windows, model, translate, mode }: {
     windows: readonly UsageWindow[];
     model: string | undefined;
-    provider?: SubscriptionProvider;
     translate: Translate;
     mode?: QuotaDisplayMode | undefined;
 }): import("react").JSX.Element;

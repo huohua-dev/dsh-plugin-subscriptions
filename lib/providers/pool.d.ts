@@ -34,8 +34,6 @@ export interface PoolAdapterOptions {
     /** User-configured extra picker entries (heterogeneous fallbacks), by pool id. */
     tiers: Record<string, PoolMemberRef[]>;
     onWarn: (message: string) => void;
-    /** Excludes opted-out providers, including from explicit tiers and previously prepared calls. */
-    providerEnabled?: (provider: ProviderId) => boolean;
     /** Usage tracking: told about every member attempt that reported usage, failed ones included. */
     onRequestEnd?: RequestEndObserver;
 }
@@ -118,4 +116,11 @@ export declare class PoolAdapter extends LlmAdapter {
      * account is out of quota is the task told to stop.
      */
     private exhausted;
+    /**
+     * The exhausted-pool error when EVERY account of the pool is parked on its
+     * Google AI Ultra monthly allowance: the allowance guidance (reset
+     * countdown, API-key link) instead of a generic cooldown, as one account
+     * would answer. Undefined when any account is not at that limit.
+     */
+    private allowanceExhausted;
 }

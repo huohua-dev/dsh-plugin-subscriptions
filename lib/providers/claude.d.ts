@@ -3,7 +3,7 @@
  * platform.claude.com with the Claude Code client id, and streaming against
  * the Anthropic Messages API with the Claude Code identity headers.
  */
-import { LlmAdapter } from '@deepseek-ai/dsh-llm';
+import { LlmAdapter, LlmError } from '@deepseek-ai/dsh-llm';
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
 import type { FlowSpec } from '../auth/oauth-flow.js';
 import type { ClaudeSession } from '../auth/store.js';
@@ -56,6 +56,28 @@ export declare function detectClaudeVersion(): string;
  * @param detect - local CLI probe (injectable for tests).
  */
 export declare function claudeCliVersionFloor(detect?: () => string): CliVersion;
+/**
+ * Beta that some models need before the API accepts `speed`. Claude Code sends
+ * it with every fast request, and it is harmless on models that do not need it.
+ * https://platform.claude.com/docs/en/build-with-claude/fast-mode
+ */
+export declare const CLAUDE_FAST_MODE_BETA = "fast-mode-2026-02-01";
+/**
+ * Models that accept `speed: "fast"` on the Anthropic API. `/v1/models` does
+ * not advertise the capability, so the list follows the fast mode docs.
+ * https://platform.claude.com/docs/en/build-with-claude/fast-mode#feature-availability
+ */
+export declare const CLAUDE_FAST_MODELS: readonly string[];
+/** Whether a concrete Claude model accepts fast mode (bare alias or `-YYYYMMDD` snapshot). */
+export declare function claudeSupportsFastMode(model: string): boolean;
+/**
+ * Whether a failed fast request should be sent again at standard speed. The
+ * API answers fast rate limits and capacity limits with 429 or 529, and
+ * refuses fast mode itself (no usage credits, disabled by the organization,
+ * unsupported model) with a 4xx error that names it. A standard retry is what
+ * Claude Code does in both cases.
+ */
+export declare function isFastModeRefusal(error: LlmError): boolean;
 /** Static claude flow facts for the OAuth flow engine. */
 export declare const claudeFlow: FlowSpec;
 /**
@@ -259,6 +281,13 @@ export interface ClaudeAdapterOptions {
      * value; `apply` passes the configured list, which changes with a config reload.
      */
     deferToolPatterns?: () => readonly string[];
+    /**
+     * Whether this request runs in fast mode (`speed: "fast"`), read per request
+     * so a composer change applies to the next turn. Only models in
+     * {@link CLAUDE_FAST_MODELS} are ever sent fast, and requests with a
+     * `purpose` never are; absent means standard speed.
+     */
+    speedFor?: (sessionId: string | undefined, model: string) => Promise<boolean> | boolean;
 }
 /**
  * Anthropic rejects any image edge over 2000px once a request carries many
@@ -352,10 +381,16 @@ export declare class ClaudeAdapter extends LlmAdapter {
     private readonly invalidatedAccounts;
     /** Account whose snapshot currently lives in {@link catalog}; cleared on default change. */
     private catalogOwner;
+    /** Per-(account, model) fast-mode refusal cooldowns (`${account}\0${model}` -> epoch ms). */
+    private readonly fastCooldowns;
     constructor(options: ClaudeAdapterOptions);
     private fetchCatalog;
     /** Drop cached catalogs after login/logout so the next list does not reuse a stale plan. */
     clearAccountCatalog(account?: string): void;
+    /** Clear temporary fast-mode refusal cooldowns (on auth change or explicit re-enable). */
+    clearFastCooldown(account?: string, model?: string): void;
+    private fastCoolingDown;
+    private noteFastRefusal;
     /** Default and secondary accounts each seed their own persisted catalog. */
     private catalogFor;
     private discovered;
@@ -373,6 +408,13 @@ export declare class ClaudeAdapter extends LlmAdapter {
      * proxy reached, and a cached or built-in catalog would say nothing.
      */
     probeOwnModels(provider: string, account: string, signal?: AbortSignal): Promise<readonly LlmModelInfo[]>;
+    /**
+     * Catalog ids that accept fast mode (the Speed toggle's visibility list):
+     * the union of every account, or one account when named. Logged out means
+     * none, so the toggle hides after logout. Uses silent cache resolution so
+     * the composer's 3s Speed poll never spams discovery warnings when offline.
+     */
+    fastCapableModels(account?: string): Promise<string[]>;
     resolveModel(provider: string, model: string): Promise<LlmResolvedModelInfo>;
     /** Capability resolution of the provider's own models (the pool resolves members here). */
     resolveOwnModel(provider: string, model: string): Promise<LlmResolvedModelInfo>;

@@ -4,7 +4,10 @@ export declare const PROVIDER_TOOLS: {
     readonly claude: readonly [];
     readonly grok: readonly ["image_generate", "video_generate", "x_search"];
     readonly copilot: readonly [];
-    readonly antigravity: readonly [];
+    readonly 'google-ai-ultra': readonly [];
+    readonly kimi: readonly [];
+    readonly glm: readonly [];
+    readonly qwen: readonly [];
     readonly muse: readonly [];
 };
 export type SubscriptionTool = 'image_generate' | 'video_generate' | 'x_search' | 'web_search';
@@ -44,8 +47,9 @@ export interface ProviderPreferences {
     tools?: Partial<Record<SubscriptionTool, boolean>>;
     /** Claude only: overrides the plugin config's `claudePromptCacheTtl`; absent follows config. */
     promptCacheTtl?: PromptCacheTtlSetting;
-    /** Antigravity only: opt-in toggle; absent or false keeps the provider disabled by default. */
-    enabled?: boolean;
+    /** Google AI Ultra Desktop OAuth credentials. Server-side only. */
+    oauthClientId?: string;
+    oauthClientSecret?: string;
 }
 export declare function validatePreferences(provider: ProviderId, input: unknown): ProviderPreferences;
 /** Durable user preferences, independent of expiring discovery caches. */
@@ -72,11 +76,13 @@ export declare class ProviderSettingsStore {
      * @returns the configured URL, or undefined.
      */
     accountProxy(provider: ProviderId, account: string): string | undefined;
-    /** Antigravity is opt-in (disabled by default); every other provider stays enabled. */
-    providerEnabled(provider: ProviderId): boolean;
     /** Creation-time policy survives restarts and never changes an existing session. */
     toolEnabled(provider: ProviderId, tool: SubscriptionTool, createdAt?: number): boolean;
     private persist;
-    setProviderEnabled(provider: ProviderId, enabled: boolean): Promise<void>;
+    setGoogleOAuth(input: {
+        clientId?: string;
+        clientSecret?: string;
+        clear?: boolean;
+    }): Promise<void>;
     set(provider: ProviderId, input: unknown): Promise<void>;
 }

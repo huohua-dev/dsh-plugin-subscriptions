@@ -1,19 +1,6 @@
-/**
- * On-disk OAuth session store at `~/.dsh/plugins/subscriptions/auth.json`.
- *
- * The file is a JSON object keyed by provider id, each entry holding that
- * provider's ACCOUNTS: a map of account key → session plus the default
- * account's key. Writes are atomic (tmp file + rename) with mode 0600
- * because they carry bearer tokens. Session shapes live here (not in the
- * provider modules) because this file owns the durable format.
- *
- * Backward compatibility: entries written by single-account versions hold
- * the session fields directly (no `accounts` wrapper); reads migrate them
- * in memory, and the next write persists the new shape — existing logins
- * survive the upgrade untouched.
- */
+import { type EcPrivateJwk } from '../providers/google-ai-ultra-dpop.js';
 /** Provider routes this plugin can serve. */
-export type ProviderId = 'codex' | 'claude' | 'grok' | 'copilot' | 'antigravity' | 'muse';
+export type ProviderId = 'codex' | 'claude' | 'grok' | 'copilot' | 'google-ai-ultra' | 'kimi' | 'glm' | 'qwen' | 'muse';
 /** Every provider route, in display order. */
 export declare const PROVIDER_IDS: readonly ProviderId[];
 /** Stored ChatGPT/Codex subscription session. */
@@ -82,19 +69,79 @@ export interface CopilotSession {
     /** GitHub login name, for the status display. */
     account?: string;
 }
-/** Stored Google OAuth session for the Antigravity v1internal API. */
-export interface AntigravitySession {
+/**
+ * Stored Kimi Code session. The device-code grant returns both tokens in one
+ * step; the access token is the Bearer credential for `api.kimi.com/coding/v1`
+ * and the refresh token rotates on every refresh.
+ */
+export interface KimiSession {
     accessToken: string;
     refreshToken: string;
-    /** Epoch milliseconds at which the Google access token expires. */
+    /** Epoch milliseconds at which the access token expires. */
     expiresAt: number;
-    /** Cloud AI Companion project required by Antigravity request envelopes. */
-    projectId: string;
-    /** Google account email, for the status display. */
+    /** Kimi account identity from the token or account profile. */
     account?: string;
-    /** Subscription tier observed during project discovery. */
+}
+/**
+ * Stored Qwen 千问AI平台 credential. The platform has no OAuth for model
+ * calls, so `accessToken` is the paste-once API key and `refreshToken` mirrors
+ * it to satisfy the shared session shape; `expiresAt` is far in the future and
+ * the Settings card hides it.
+ */
+export interface QwenSession {
+    accessToken: string;
+    refreshToken: string;
+    /** Epoch milliseconds; a static key has no real expiry. */
+    expiresAt: number;
+    /** Product label ("Token Plan" / "按量计费"). */
+    account?: string;
+    /** Product label, shown as the plan. */
     plan?: string;
-    /** Granted Google OAuth scopes, when the token endpoint returned them. */
+    /** OpenAI-compatible base URL the key belongs to. */
+    baseURL?: string;
+    /**
+     * Optional console login used ONLY to read quota. The platform exposes
+     * account quota to a signed-in console session, never to an inference key.
+     */
+    console?: {
+        accessToken: string;
+        refreshToken?: string;
+        expiresAt: number;
+        /** Cached gateway token exchanged from `accessToken`. */
+        cliAccessToken?: string;
+        user?: string;
+    };
+}
+/**
+ * Stored GLM Coding Plan session. Login mints a long-lived coding-plan key
+ * (`<id>.<secret>`) through the official ZCode authorization chain; the
+ * business token that minted it is kept so a refresh can re-mint the key
+ * without another browser round trip.
+ */
+export interface GlmSession {
+    /** The minted `<apiKey>.<secretKey>` plan credential. */
+    accessToken: string;
+    /** Business token (zai) or account access token (bigmodel) used to re-mint. */
+    refreshToken: string;
+    /** Epoch milliseconds at which the stored key is re-minted or re-login is required. */
+    expiresAt: number;
+    /** Which ZCode station minted the key. */
+    station: 'bigmodel' | 'zai';
+    /** Account email / display name, when the login response carried it. */
+    account?: string;
+}
+/** OAuth session for Google AI Ultra's Interactions API. */
+export interface GoogleAiUltraSession {
+    accessToken: string;
+    refreshToken: string;
+    expiresAt: number;
+    /** Advisory grant expiry reported by Google, in epoch milliseconds. */
+    refreshTokenExpiresAt?: number;
+    dpopKey: EcPrivateJwk;
+    dpopNonce?: string;
+    sub: string;
+    account?: string;
+    name?: string;
     scopes?: string;
 }
 /**
@@ -130,11 +177,14 @@ export interface SessionMap {
     claude?: ProviderAccounts<ClaudeSession>;
     grok?: ProviderAccounts<GrokSession>;
     copilot?: ProviderAccounts<CopilotSession>;
-    antigravity?: ProviderAccounts<AntigravitySession>;
+    'google-ai-ultra'?: ProviderAccounts<GoogleAiUltraSession>;
+    kimi?: ProviderAccounts<KimiSession>;
+    glm?: ProviderAccounts<GlmSession>;
+    qwen?: ProviderAccounts<QwenSession>;
     muse?: ProviderAccounts<MuseSession>;
 }
 /** Any stored session, for provider-agnostic plumbing. */
-export type StoredSession = CodexSession | ClaudeSession | GrokSession | CopilotSession | AntigravitySession | MuseSession;
+export type StoredSession = CodexSession | ClaudeSession | GrokSession | CopilotSession | GoogleAiUltraSession | KimiSession | GlmSession | QwenSession | MuseSession;
 /** The session type one provider stores. */
 export type SessionOf<K extends ProviderId> = NonNullable<SessionMap[K]>['accounts'][string];
 /** One account entry as returned by {@link listAccounts} (default first). */
@@ -206,7 +256,25 @@ export declare function getAccountSession<K extends ProviderId>(provider: K, acc
  * @param path - store file path; defaults to {@link authFilePath}.
  * @throws when the session is missing accessToken/refreshToken/expiresAt.
  */
-export declare function saveAccountSession<K extends ProviderId>(provider: K, account: string, session: SessionOf<K>, path?: string): Promise<void>;
+export declare function saveAccountSession<K extends ProviderId>(provider: K, account: string, session: SessionOf<K>, path?: string, expected?: {
+    accessToken: string;
+    refreshToken: string;
+}): Promise<void>;
+/**
+ * Conditionally rewrite one account's session inside the store's write lock.
+ *
+ * A background refresh (quota reads, token refresh) holds a session snapshot
+ * across an await. Writing that snapshot back unconditionally would recreate a
+ * removed account or overwrite a replacement key. The mutator runs against the
+ * CURRENT stored session under the same lock as logout and save: returning
+ * `undefined` cancels the write, which is how a stale read is discarded.
+ * @param provider - the provider route.
+ * @param account - the account key.
+ * @param mutate - builds the next session from the current one, or undefined to skip.
+ * @param path - store file path; defaults to {@link authFilePath}.
+ * @returns true when a session was written.
+ */
+export declare function updateAccountSession<K extends ProviderId>(provider: K, account: string, mutate: (current: SessionOf<K>) => SessionOf<K> | undefined, path?: string): Promise<boolean>;
 /**
  * Delete one account's session (logout). Deleting the default moves the badge
  * to the next remaining account.
@@ -214,7 +282,7 @@ export declare function saveAccountSession<K extends ProviderId>(provider: K, ac
  * @param account - the account key.
  * @param path - store file path; defaults to {@link authFilePath}.
  */
-export declare function deleteAccountSession(provider: ProviderId, account: string, path?: string): Promise<void>;
+export declare function deleteAccountSession(provider: ProviderId, account: string, path?: string, matches?: (session: StoredSession) => boolean): Promise<void>;
 /**
  * Pin the account direct (non-pool) routes serve.
  * @param provider - the provider route.

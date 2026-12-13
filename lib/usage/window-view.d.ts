@@ -16,13 +16,12 @@ export type ViewKind = Exclude<WindowKind, 'unclassified'> | 'pending';
 export interface KindOption {
     kind: ViewKind;
     scope?: string;
+    label?: string;
 }
 /** Marker ids, in display order. There is no "estimated" marker and no rolling period. */
 export declare const VIEW_MARKERS: readonly ["window0-tracking-start", "window0-cleared", "window0-pending", "since-first-observed", "since-tracking", "since-cleared", "ended-early", "ended-early-later-usage", "reset-not-reported", "boundaries-unknown"];
 export type ViewMarker = typeof VIEW_MARKERS[number];
-export interface ViewWindow {
-    kind: ViewKind;
-    scope?: string;
+export interface ViewWindow extends KindOption {
     window0: boolean;
     /** Absent on Window 0. */
     startsAt?: number;
@@ -62,9 +61,7 @@ export interface ViewInput {
     clearedAt?: number;
     preTracking: PreTrackingStatus;
 }
-export interface ViewQuery {
-    kind?: ViewKind;
-    scope?: string;
+export interface ViewQuery extends Partial<KindOption> {
     /** "The window containing this instant". Omitted: the current window. */
     at?: number;
 }
@@ -88,6 +85,7 @@ export interface UsageView {
 }
 /** Every view kind, in selector order; a pending Window 0 is listed last ("Not observed yet"). */
 export declare const VIEW_KINDS: readonly ViewKind[];
+export declare function windowOptionKey({ kind, scope, label }: KindOption): string;
 /**
  * Build the view of one account for one query: the kinds it can
  * show, the selected window with markers and token totals, and the navigation

@@ -5,6 +5,10 @@
  * accounts without double-counting overlapping quota windows (e.g. a request
  * counted in both `5h` and `weekly`, or `weekly` + `weekly (scope: opus)`).
  *
+ * Usage from before tracking started has no account: its daily sums are added
+ * only when every account is shown (`account === 'all'`), while the
+ * per-account series and quota cycles stay ledger-only.
+ *
  * Deduplication rule per `(provider, account, day, model)`:
  * - Within one `(kind, scope)` series, entries are sequential windows; summing
  *   all `id`-deduplicated visible entries in that series gives that series'
@@ -14,7 +18,7 @@
  *   canonical series per `(provider, account, day, model)` (highest total
  *   tokens, preferring unscoped `weekly > 5h > monthly > pending` on ties), so
  *   overlapping 5h + weekly windows never double-count, while disjoint
- *   model-family scopes (e.g. Antigravity's Gemini vs Claude pools) each
+ *   model-family scopes each
  *   contribute their own models without loss.
  */
 import { type TrackedProvider } from './constants.js';
@@ -22,7 +26,7 @@ import type { PreTrackingStatus } from './pre-tracking.js';
 import { type StoredSummary } from './service.js';
 import type { LoggedInAccount } from './usage-rpc.js';
 import type { ObservedWindow, WindowUsageEntry } from './window-tracker.js';
-import { type ViewKind, type ViewMarker } from './window-view.js';
+import { type KindOption, type ViewMarker } from './window-view.js';
 export declare const DASHBOARD_RANGES: readonly ["7d", "30d", "90d", "all"];
 export type DashboardRange = typeof DASHBOARD_RANGES[number];
 export interface UsageDashboardPayload {
@@ -90,15 +94,13 @@ export interface DashboardActiveWindowModel extends TokenTotals {
     share: number;
 }
 export type DashboardCycleModel = DashboardActiveWindowModel;
-export interface DashboardActiveWindow extends TokenTotals {
-    /** Stable unique key for React lists (`${provider}:${account}:${kind}:${scope ?? ''}:${countedFrom}`). */
+export interface DashboardActiveWindow extends TokenTotals, KindOption {
+    /** Stable unique key for React lists. */
     id: string;
     provider: TrackedProvider;
     account: string;
     accountLabel?: string;
     loggedIn: boolean;
-    kind: ViewKind;
-    scope?: string;
     window0: boolean;
     /** True for currently open/active cycles (`status === 'open'`); false for recent closed/ended-early historical cycles. */
     isCurrent: boolean;

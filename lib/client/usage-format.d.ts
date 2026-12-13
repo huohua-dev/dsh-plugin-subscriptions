@@ -2,7 +2,9 @@ import type { TrackedProvider } from '../usage/usage-schema.js';
 import type { DashboardDailyBucket } from '../usage/usage-dashboard.js';
 import type { KindOption, ViewMarker } from '../usage/window-view.js';
 import type { SubscriptionsKey } from './locales.js';
+import type { UsageWindow } from '../providers/common.js';
 export type Translate = (key: SubscriptionsKey, params?: Record<string, unknown>) => string;
+/** Display metadata for each usage-tracked subscription provider. */
 export declare const TRACKED_PROVIDERS: readonly {
     id: TrackedProvider;
     name: string;
@@ -12,6 +14,8 @@ export declare function providerDisplayName(provider: TrackedProvider): string;
 export declare function providerAccentColor(provider: TrackedProvider): string;
 /** Locale keys for usage-window markers. */
 export declare const MARKER_KEYS: Readonly<Record<ViewMarker, SubscriptionsKey>>;
+/** Localized quota label, with the name of a model family or quota sub-window when present. */
+export declare function usageWindowLabel(t: Translate, window: UsageWindow): string;
 /** A token count in the browser locale. */
 export declare function formatTokens(count: number): string;
 /** Compact human-readable token count (e.g. `12.4K`, `1.85M`, `2.3B`). */

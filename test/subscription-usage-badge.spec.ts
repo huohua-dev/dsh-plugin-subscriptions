@@ -2,22 +2,14 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { registerHooks } from 'node:module'
+import './host-ui-hook.js'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
-// The host primitives ship CSS modules; Node needs only their empty class map
-// for these pure-logic / server-render tests, not a browser stylesheet loader.
-const css = registerHooks({ load(url, context, nextLoad) {
-  return url.endsWith('.css')
-    ? { format: 'module', source: 'export default {}', shortCircuit: true }
-    : nextLoad(url, context)
-} })
 const { AccountUsageDetails, AccountWindows, CodexExhaustionNotice, compactSegment, createCurrentModelReader, enabledBadgeRoster, previewWindows,
-  collapsedDisplays, expandedDisplays, retainSubscriptionSelection, SubscriptionUsageBadge, usageBadgeIcon } = await import('../src/client/SubscriptionUsageBadge.js')
+  collapsedDisplays, expandedDisplays, retainSubscriptionSelection, SubscriptionUsageBadge, usageBadgeIcon, compactQuotaRows, budgetTargetRemaining, budgetTargetTone, compactQuotaColor } = await import('../src/client/SubscriptionUsageBadge.js')
 const { ImageGenerateToolview } = await import('../src/client/ImageGenerateToolview.js')
 const { VideoGenerateToolview } = await import('../src/client/VideoGenerateToolview.js')
 const { latestSubagentSubscriptionModel, SubagentSubscriptionUsageBadge } =
   await import('../src/client/SubagentSubscriptionUsageBadge.js')
-css.deregister()
 import type { ProviderUsageDisplay } from '../src/client/SubscriptionUsageBadge.js'
 import type { UsageWindow } from '../src/client/SubscriptionsSection.js'
 import { en, zh } from '../src/client/locales.js'
@@ -328,4 +320,93 @@ test('addressed and listed subagents mount the inner badge with a primitive rout
 test('an invisible badge reserves a seat only in the composer dock', () => {
   assert.equal(renderToStaticMarkup(createElement(SubscriptionUsageBadge, { headerPlacement: true })), '')
   assert.match(renderToStaticMarkup(createElement(SubscriptionUsageBadge, {})), /<span[^>]*aria-hidden/)
+})
+
+test('Compact rows show only the default account shared windows as remaining quotas', () => {
+  const d = display('claude', [
+    { kind: 'weekly', usedPercent: 57, resetsAt: 1_900_000_000_000 },
+    { kind: 'session', usedPercent: 25, resetsAt: 1_800_000_000_000 },
+    { kind: 'weekly', scope: 'Fable', usedPercent: 9 },
+  ])
+  d.accounts.unshift({ key: 'other', isDefault: false,
+    windows: [{ kind: 'session', usedPercent: 99 }, { kind: 'weekly', usedPercent: 100 }] })
+  assert.deepEqual(compactQuotaRows(d), [
+    { kind: 'session', shortLabel: '5h', usedPercent: 25, remainingPercent: 75, resetsAt: 1_800_000_000_000 },
+    { kind: 'weekly', shortLabel: '7d', usedPercent: 57, remainingPercent: 43, resetsAt: 1_900_000_000_000 },
+  ])
+  assert.deepEqual(compactQuotaRows(display('google-ai-ultra', [{ kind: 'weekly', scope: 'Gemini', usedPercent: 20 }])), [])
+  assert.deepEqual(compactQuotaRows(display('codex', [{ kind: 'session', usedPercent: 110 }, { kind: 'weekly', usedPercent: -4 }])), [
+    { kind: 'session', shortLabel: '5h', usedPercent: 100, remainingPercent: 0 },
+    { kind: 'weekly', shortLabel: '7d', usedPercent: 0, remainingPercent: 100 },
+  ])
+})
+
+test('compact bars exclude nonstandard durations before picking a shared window', () => {
+  const hour = 3600_000
+  const d = display('kimi', [
+    { kind: 'session', durationMs: 2 * hour, usedPercent: 12 },
+    { kind: 'weekly', durationMs: 14 * 24 * hour, usedPercent: 34 },
+    { kind: 'session', durationMs: 0, usedPercent: 11 },
+    { kind: 'weekly', durationMs: NaN, usedPercent: 22 },
+  ])
+  assert.deepEqual(compactQuotaRows(d), [])
+  d.accounts[0]!.windows.push(
+    { kind: 'session', durationMs: 5 * hour - 1_000, usedPercent: 56 },
+    { kind: 'weekly', durationMs: 7 * 24 * hour, usedPercent: 78 },
+  )
+  assert.deepEqual(compactQuotaRows(d).map(row => [row.shortLabel, row.usedPercent]), [['5h', 56], ['7d', 78]])
+  d.accounts[0]!.isDefault = false
+  assert.deepEqual(compactQuotaRows(d), [], 'never describe a listed account as the default')
+})
+
+test('compact bars retain usage without a budget target after expiry or refresh failure', () => {
+  const now = 2_000_000_000_000
+  const d = display('codex', [{ kind: 'session', usedPercent: 65, resetsAt: now + 2 * 3600_000 }])
+  const account = d.accounts[0]!
+  account.usage = { supported: true, staleAt: now + 300_000 }
+  assert.equal(compactQuotaRows(d, now)[0]?.target, 40)
+  assert.equal(compactQuotaRows(d)[0]?.target, undefined, 'disabled')
+  assert.equal(compactQuotaRows(d, now + 300_000)[0]?.target, undefined, 'expired before the next poll')
+  for (const flags of [{ stale: true }, { refreshFailed: true }]) {
+    account.usage = { supported: true, ...flags }
+    const row = compactQuotaRows(d, now + 3600_000)[0]!
+    assert.equal(row.remainingPercent, 35)
+    assert.equal(row.target, undefined)
+  }
+  account.usage = { supported: true }
+  account.loadFailed = true
+  assert.equal(compactQuotaRows(d, now)[0]?.target, undefined)
+  account.loadFailed = false
+  assert.equal(compactQuotaRows(d, now + 3600_000)[0]?.target, 20, 'recovered')
+})
+
+test('budget line tracks elapsed time within the reset duration, hiding invalid resets', () => {
+  const hour = 3600_000
+  const now = 2_000_000_000_000
+  assert.equal(budgetTargetRemaining({ kind: 'session', resetsAt: now + 2.5 * hour }, now), 50)
+  assert.equal(budgetTargetRemaining({ kind: 'weekly', resetsAt: now + 3.5 * 24 * hour }, now), 50)
+  assert.equal(budgetTargetRemaining({ kind: 'session', resetsAt: now + hour, durationMs: 2 * hour }, now), 50)
+  assert.equal(budgetTargetRemaining({ kind: 'session', resetsAt: now + 5 * hour }, now), 100)
+  assert.equal(budgetTargetRemaining({ kind: 'session', resetsAt: now }, now), 0)
+  assert.equal(budgetTargetRemaining({ kind: 'session' }, now), undefined)
+  assert.equal(budgetTargetRemaining({ kind: 'session', resetsAt: now - 1 }, now), undefined)
+  assert.equal(budgetTargetRemaining({ kind: 'session', resetsAt: now + 6 * hour }, now), undefined)
+  assert.equal(budgetTargetRemaining({ kind: 'session', resetsAt: now + hour, durationMs: 0 }, now), undefined)
+})
+
+test('budget marker tone is white when safe, orange when near, red when over', () => {
+  assert.equal(budgetTargetTone(75, 60), 'safe')
+  assert.equal(budgetTargetTone(70.01, 60), 'safe')
+  assert.equal(budgetTargetTone(70, 60), 'near')
+  assert.equal(budgetTargetTone(60, 60), 'near')
+  assert.equal(budgetTargetTone(59.999, 60), 'over')
+  assert.equal(budgetTargetTone(40, 50), 'over')
+})
+
+test('compact quota fill uses no green and bright warning colors', () => {
+  assert.equal(compactQuotaColor(100), '#cbd5e1')
+  assert.equal(compactQuotaColor(60), '#cbd5e1')
+  assert.equal(compactQuotaColor(40), '#ffda24')
+  assert.equal(compactQuotaColor(20), '#ffaa00')
+  assert.equal(compactQuotaColor(0), '#ff244c')
 })

@@ -57,7 +57,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readClaudeCodeCredentials, refreshClaudeSynced } from './auth/claude-code-creds.js'
 import { claudeTokenLabel, parseClaudeKeyInput } from './auth/claude-token.js'
-import { ResetRedemption } from './providers/reset-redemption.js'
+import { ResetRedemption, type ResetConsumeOutcome } from './providers/reset-redemption.js'
 import { BadRequest, registerAuthRpc } from './auth/rpc.js'
 import type {
   AuthController,
@@ -66,6 +66,7 @@ import type {
   ModelDefaultsCatalog,
   ModelDefaultsController,
   ModelDefaultView,
+  PoolCooldownController,
   ProviderStatus,
   SpeedController,
   SpeedTier,
@@ -124,12 +125,14 @@ import { buildAccountPools, poolKey } from './providers/pool-family.js'
 import type { PoolDefinition, PoolMemberRef } from './providers/pool-family.js'
 import { PoolHealthRegistry } from './providers/pool-health.js'
 import { PoolUsageTracker } from './providers/pool-usage.js'
+import { BADGE_FORCE_MIN_INTERVAL_MS } from './usage/refresh-policy.js'
 import { observeUsageFetchers, type SnapshotObserver, type UsageFetchers } from './usage/snapshot-hook.js'
 import { WindowStore } from './usage/window-store.js'
 import type { HostSessionQuery } from './usage/host-events.js'
 import { PreTracking } from './usage/pre-tracking.js'
 import { UsageService } from './usage/service.js'
 import { createUsageHistoryController } from './usage/usage-rpc.js'
+import { PoolCooldown } from './pool-cooldown.js'
 import type { RequestEnd } from './providers/replay.js'
 import {
   CodexAdapter,
@@ -272,7 +275,7 @@ export interface Config {
   googleAiUltra?: GoogleAiUltraConfig
   /** Same-subscription account pools (and optional extra tier models). */
   pool?: {
-    /** Enable account pooling (default true; needs ≥2 accounts of one provider). */
+    /** Enable account pooling, including single-account routes (default true). */
     enabled?: boolean
     /** Member selection: plain priority failover, or quota-aware urgency scheduling. */
     strategy?: 'priority' | 'quota_aware' | 'quota_normalized'
@@ -282,6 +285,13 @@ export interface Config {
     autoAccounts?: boolean
     /** @deprecated Use {@link autoAccounts}. */
     autoFamilies?: boolean
+    /**
+     * Remember failed members and skip them on later requests (default true).
+     * Set false to leave retry/backoff entirely to the host LLM retry policy:
+     * failover inside one request still works, but a transient failure no
+     * longer parks the account, so a single-account setup can retry.
+     */
+    cooldown?: boolean
     /** Explicit account lists for one catalog model (same provider); replaces the auto pool. */
     families?: Record<string, PoolMemberRef[]>
     /** Extra picker entries with heterogeneous fallbacks, listed under the first member's provider. */
@@ -343,6 +353,7 @@ export const Config: z<Config> = z.object({
     switchMargin: z.number().min(1).default(2),
     autoAccounts: z.boolean().default(true),
     autoFamilies: z.boolean(),
+    cooldown: z.boolean().default(true),
     families: z.dict(z.array(poolMemberSchema)),
     tiers: z.dict(z.array(poolMemberSchema)),
   }),
@@ -643,11 +654,12 @@ export class SubscriptionsAuthController implements AuthController {
      */
     private readonly readClaudeCreds: () => ClaudeSession | undefined = readClaudeCodeCredentials,
     /**
-     * The pool's usage cache, when the pool is enabled. Routing `usage`
-     * through it (instead of the raw fetcher) means the Settings page shares
-     * the same negative cache as `quota_aware` selection — reopening the
-     * page can no longer re-hit an endpoint that is still cooling down from
-     * a 429.
+     * Shared usage cache (TTL, in-flight dedupe, negative-cache cooldown, and
+     * badge forced-refresh pacing). Routing `usage` through it (instead of the
+     * raw fetcher) means Settings, the status-bar badge, and `quota_aware`
+     * selection share the same negative cache even when account pooling is
+     * disabled — reopening the page or clicking the badge cannot re-hit an
+     * endpoint that is still cooling down from a 429.
      */
     private readonly poolUsage: PoolUsageTracker | undefined = undefined,
     private readonly googleCredentials: () => GoogleAiUltraCredentials = () => resolveGoogleAiUltraCredentials(),
@@ -655,7 +667,7 @@ export class SubscriptionsAuthController implements AuthController {
     private readonly clientVersions: Partial<Record<ProviderId, () => Promise<CliVersion | undefined>>> = {},
     private readonly resetRedemption?: ResetRedemption,
     /**
-     * Runs on a manual (forced) usage refresh of one account. The plugin
+     * Runs on a forced usage refresh unless resetPoolHealth is false. The plugin
      * clears that account's pool cooldowns here: the Settings "Refresh"
      * button is the user's "retry now" — a stale cooldown left by a transient
      * failure must not outlive an explicit re-check (issue #139).
@@ -677,13 +689,13 @@ export class SubscriptionsAuthController implements AuthController {
     return this.resetRedemption.prepare(account, AbortSignal.any([signal, AbortSignal.timeout(20_000)]))
   }
 
-  async consumeReset(account: string, ticket: string, signal: AbortSignal): Promise<void> {
+  async consumeReset(account: string, ticket: string, signal: AbortSignal): Promise<ResetConsumeOutcome> {
     if (!this.resetRedemption) throw new BadRequest('Reset redemption unavailable')
-    await this.resetRedemption.redeem(account, ticket, AbortSignal.any([signal, AbortSignal.timeout(20_000)]))
+    return this.resetRedemption.redeem(account, ticket, AbortSignal.any([signal, AbortSignal.timeout(20_000)]))
   }
 
-  async usage(provider: ProviderId, account: string, signal: AbortSignal, force = false): Promise<ProviderUsage> {
-    if (force) this.onUsageForced?.(provider, account)
+  async usage(provider: ProviderId, account: string, signal: AbortSignal, force = false, resetPoolHealth = true): Promise<ProviderUsage> {
+    if (force && resetPoolHealth) this.onUsageForced?.(provider, account)
     const fetcher = this.usageFetchers[provider]
     if (fetcher === undefined) return { supported: false }
     const usage = this.poolUsage === undefined
@@ -691,11 +703,17 @@ export class SubscriptionsAuthController implements AuthController {
         const fetchedAt = Date.now()
         return { ...snapshot, fetchedAt, staleAt: fetchedAt + 5 * 60_000 }
       })
-      : await this.poolUsage.displaySnapshotFor(provider, account, force)
-    // Only the manual Refresh spends a request on an empty answer; automatic
-    // reads (page load, badge polls, routing) never do.
+      : await this.poolUsage.displaySnapshotFor(
+        provider,
+        account,
+        force,
+        force && !resetPoolHealth ? { minForceIntervalMs: BADGE_FORCE_MIN_INTERVAL_MS } : undefined,
+      )
+    // Only the manual Refresh in Settings spends a request on an empty answer;
+    // automatic reads (page load, badge polls, routing) and the status-bar
+    // pill's click refresh (`resetPoolHealth` false) never do.
     const activate = this.usageActivators[provider]
-    if (!force || activate === undefined || usage.supported === false || (usage.windows?.length ?? 0) > 0) return usage
+    if (!force || !resetPoolHealth || activate === undefined || usage.supported === false || (usage.windows?.length ?? 0) > 0) return usage
     const activated = await activate(account, AbortSignal.any([signal, AbortSignal.timeout(USAGE_ACTIVATION_TIMEOUT_MS)]))
     if (activated === undefined) return usage
     const shown = activated.plan === undefined && usage.plan !== undefined ? { ...activated, plan: usage.plan } : activated
@@ -1292,6 +1310,10 @@ export function apply(ctx: Context, config: Config): void {
   // them on every request of that account, so the lookup must stay live.
   setAccountProxyResolver((provider, account) => preferences.accountProxy(provider as ProviderId, account))
   ctx.effect(() => () => { setAccountProxyResolver(undefined) }, 'dsh-plugin-subscriptions: per-account proxies')
+  // The Settings toggle's explicit choice wins over `pool.cooldown`; absent
+  // means "follow the config", so a YAML-only profile stays single-sourced.
+  const poolCooldownStore = new PoolCooldown()
+  const poolCooldownEnabled = (): boolean => poolCooldownStore.get() ?? (config.pool?.cooldown !== false)
   const codexVersion = new CodexClientVersionCache()
   const claudeVersion = new ClaudeCliVersionCache()
   const providers = [...new Set(config.providers ?? [...PROVIDER_IDS])]
@@ -1355,8 +1377,15 @@ export function apply(ctx: Context, config: Config): void {
   let poolAdapter: PoolAdapter | undefined
   const imagePool = new ImageAccountPool({
     enabled: config.pool?.enabled !== false && (config.pool?.autoAccounts ?? config.pool?.autoFamilies ?? true),
+    cooldown: poolCooldownEnabled(),
     onWarn,
   })
+  // Disabling clears existing records, so change neither pool until the save succeeds.
+  const applyPoolCooldown = async (enabled: boolean): Promise<void> => {
+    await poolCooldownStore.set(enabled)
+    poolHealth?.setEnabled(enabled)
+    imagePool.setCooldown(enabled)
+  }
   const catalogChanged = (): void => {
     poolAdapter?.invalidate()
     for (const [route, handle] of handles) handle.replace([route])
@@ -1643,6 +1672,7 @@ export function apply(ctx: Context, config: Config): void {
           discovery: !overridden.has('copilot'),
           onWarn,
           resolveAttachments,
+          resolveHostPathMapper,
           // Durable catalog: capability metadata (per-model vision support,
           // context windows) survives restarts and network failures.
           catalogStore: catalogStore('copilot'),
@@ -1907,63 +1937,25 @@ export function apply(ctx: Context, config: Config): void {
 
   observeUsageFetchers(usageFetchers, trackUsage)
 
-  // Same-subscription account pools: a catalog model with ≥2 accounts of
-  // that provider is served through the pool (same id, same picker group).
-  // Configured tiers are extra picker rows. Built whenever enabled; a
-  // provider with fewer than two accounts simply has nothing to pool.
+  // Every usage poll gets a hard timeout: a cold usage cache AWAITS the first
+  // fetch during member selection, and a hanging usage endpoint must degrade
+  // gracefully rather than stalling a request. Constructed even when account
+  // pooling is disabled so Settings and the status-bar badge still share the
+  // TTL, in-flight dedupe, negative cache, and forced-refresh floor while pool
+  // routing itself stays gated on `pool.enabled !== false` below.
+  const usageFetcherFor = (provider: ProviderId, account: string): (() => Promise<ProviderUsage>) | undefined => {
+    const fetcher = usageFetchers[provider]
+    return fetcher === undefined ? undefined : () =>
+      fetcher(account, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS))
+  }
+  poolUsage = new PoolUsageTracker(usageFetcherFor)
+
+  // Each catalog model keeps its picker identity. A single eligible account
+  // still uses the pool for quota checks and cooldowns. Tiers add extra rows.
   const poolConfig = config.pool
   const autoAccounts = poolConfig?.autoAccounts ?? poolConfig?.autoFamilies ?? true
   if (poolConfig?.enabled !== false && adapters.size >= 1) {
-    // Every poll gets a hard timeout: a cold usage cache AWAITS the first
-    // fetch during member selection, and a hanging usage endpoint must
-    // degrade the strategy (zero urgency), not stall the user's request.
-    // Copilot has no usage endpoint, so its accounts resolve no fetcher and
-    // score zero urgency — the natural last resort.
-    const rawFetcherFor = (provider: ProviderId, account: string): (() => Promise<ProviderUsage>) | undefined => {
-      switch (provider) {
-        case 'kimi':
-        case 'glm':
-        case 'qwen':
-        case 'muse':
-        case 'codex': {
-          // Settings reads the pool cache too: use the complete usage fetcher
-          // so reset credits (and optional lookup errors) survive this path.
-          const fetcher = usageFetchers[provider]
-          return fetcher === undefined ? undefined : () =>
-            fetcher(account, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS))
-        }
-        case 'claude': {
-          const tokens = claudeTokens
-          return tokens === undefined ? undefined : async () => accountScoped('claude', account, async () =>
-            fetchClaudeUsage(
-              await tokens.session(account),
-              proxiedFetch,
-              AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS),
-              () => claudeVersion.resolve(),
-            ))
-        }
-        case 'grok': {
-          const tokens = grokTokens
-          return tokens === undefined ? undefined : async () => accountScoped('grok', account, async () =>
-            fetchGrokUsage(await tokens.session(account), proxiedFetch, AbortSignal.timeout(POOL_USAGE_TIMEOUT_MS)))
-        }
-        case 'google-ai-ultra':
-        case 'copilot':
-          return undefined
-      }
-    }
-    // Only these two pool fetchers bypass the already-observed fetcher table.
-    const fetcherFor = (provider: ProviderId, account: string): (() => Promise<ProviderUsage>) | undefined => {
-      const fetch = rawFetcherFor(provider, account)
-      if (fetch === undefined || (provider !== 'claude' && provider !== 'grok')) return fetch
-      return async () => {
-        const snapshot = await fetch()
-        trackUsage(provider, account, snapshot, Date.now())
-        return snapshot
-      }
-    }
-    poolHealth = new PoolHealthRegistry()
-    poolUsage = new PoolUsageTracker(fetcherFor)
+    poolHealth = new PoolHealthRegistry({ enabled: poolCooldownEnabled() })
     const families = async (): Promise<Map<string, PoolDefinition>> => {
       const pools = new Map<string, PoolDefinition>()
       if (autoAccounts) {
@@ -2158,11 +2150,11 @@ export function apply(ctx: Context, config: Config): void {
     },
     async (account, creditId, requestId, signal) => {
       if (!codexTokens) throw new BadRequest('Codex unavailable')
-      await accountScoped('codex', account, async () =>
+      return accountScoped('codex', account, async () =>
         consumeCodexResetCredit(await codexTokens.session(account), creditId, requestId, proxiedFetch, signal))
     },
     account => poolUsage?.invalidate('codex', account),
-    (account, at) => { usageStore.redeem('codex', account, at) },
+    (account, at, kinds) => { usageStore.redeem('codex', account, at, kinds) },
   )
   const authController = new SubscriptionsAuthController(
     flows, deviceFlows, authChanged, resolveAttachments, usageFetchers, undefined, poolUsage, googleCredentials,
@@ -2336,7 +2328,10 @@ export function apply(ctx: Context, config: Config): void {
       const label = accountOf(provider, session)
       return label === undefined ? { key } : { key, label }
     }),
-  ))
+  ), {
+    get: () => poolCooldownEnabled(),
+    set: enabled => applyPoolCooldown(enabled),
+  } satisfies PoolCooldownController)
 
   // OpenCode-style cadence: a startup check (five-minute cache freshness),
   // then one hour between completed runs. Picker reads never schedule refreshes.

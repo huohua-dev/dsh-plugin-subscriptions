@@ -7,8 +7,8 @@ import semver from 'semver'
 // when this test runs from lib-test/test after TypeScript compilation.
 const require = createRequire(import.meta.url)
 const manifest = require('dsh-plugin-subscriptions/package.json') as {
-  peerDependencies: Record<string, string>
   devDependencies: Record<string, string>
+  peerDependencies: Record<string, string>
   engines?: { dsh?: string }
 }
 const peers = Object.entries(manifest.peerDependencies).filter(([name]) =>
@@ -41,6 +41,13 @@ test('engines.dsh declares the tested window and the DSH peers repeat it', () =>
     '@deepseek-ai/dsh-web',
   ])
   for (const [name, range] of peers) assert.equal(range, peerRange, name)
+})
+
+test('npm accepts the development host and its framework versions as peers', () => {
+  for (const [name, range] of Object.entries(manifest.peerDependencies)) {
+    const version = manifest.devDependencies[name]!
+    assert.ok(semver.satisfies(version, range), `${name}: ${version} does not satisfy ${range}`)
+  }
 })
 
 test('DSH (includePrerelease): engines.dsh admits 0.2.2-rc.3 through 0.3.x and nothing else', () => {

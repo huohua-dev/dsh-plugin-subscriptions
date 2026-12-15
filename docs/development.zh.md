@@ -33,7 +33,9 @@ pnpm test           # 重新生成 lib-test/ 并运行测试
 
 ## 离线 Playwright UI 回归脚本
 
-`test/*-browser.mjs` 下包含 8 个独立的浏览器回归脚本，直接通过已安装的 `rolldown` 实时打包 React 测试夹具并驱动无头 Chromium，全程离线运行（无需运行中的 DSH 服务，也不依赖真实账号或凭据）。
+`test/*-browser.mjs` 下包含 9 个独立的浏览器回归脚本，直接通过已安装的 `rolldown` 实时打包 React 测试夹具并驱动无头 Chromium，全程离线运行（无需运行中的 DSH 服务，也不依赖真实账号或凭据）。
+
+DSH 0.3 将界面组件放在浏览器入口中。单元测试与浏览器测试通过 `test/host-primitives.cjs` 加载 DSH 发布的组件，插件运行时由宿主提供这些组件。
 
 通过 `PLAYWRIGHT_PATH` 指向本地 Playwright 包目录（可选设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定自定义 Chromium 可执行文件）：
 
@@ -59,6 +61,12 @@ PLAYWRIGHT_PATH=/path/to/playwright node test/settings-help-browser.mjs
 
 # 7. 状态栏用量徽章显示模式、本地存储异常容错、中英双语设置与窄屏布局
 PLAYWRIGHT_PATH=/path/to/playwright node test/subscription-usage-browser.mjs
+
+# 8. 紧凑额度条与预算目标
+PLAYWRIGHT_PATH=/path/to/playwright node test/compact-quota-browser.mjs
+
+# 9. 点击刷新额度、请求合并与失败恢复
+PLAYWRIGHT_PATH=/path/to/playwright node test/subscription-usage-refresh-browser.mjs
 
 ```
 

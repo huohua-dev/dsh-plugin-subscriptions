@@ -56,7 +56,7 @@ Failover only occurs **before** the first content chunk is yielded (leading `usa
 
 | Failure Code | Action | Cooldown Duration | Scope |
 | --- | --- | --- | --- |
-| `QUOTA`, `RATE_LIMIT` | Switch & expire usage cache | Provider `retry-after` / reset hint, else `5m` (`DEFAULT_QUOTA_COOLDOWN_MS`) | **Member** for `claude` (model-scoped quotas); **Account** for `codex`, `grok`, `copilot`, `google-ai-ultra`. |
+| `QUOTA`, `RATE_LIMIT` | Switch & expire usage cache | Provider `retry-after` / reset hint, else `5m` (`DEFAULT_QUOTA_COOLDOWN_MS`). The pool skips an entire account for at most one hour. | **Member** for `claude` (model-scoped quotas, uncapped); **Account** for other providers. |
 | `GOOGLE_AI_ULTRA_ALLOWANCE_LIMIT` | Switch | Google's reported reset delay, when available | **Account** (all Gemini models on that account) |
 | `ACCOUNT_SUSPENDED` | Switch | `24h` (`AUTH_COOLDOWN_MS`) | Account |
 | `AUTH`, `INVALID_CREDENTIAL`, `MISSING_CREDENTIAL` | Switch | `24h` (`AUTH_COOLDOWN_MS`, cleared immediately on re-login) | Account |
@@ -64,6 +64,14 @@ Failover only occurs **before** the first content chunk is yielded (leading `usa
 | `TIMEOUT`, `HTTP_402`, `HTTP_404` | Switch | `60s` (`TRANSIENT_COOLDOWN_MS`) | Member |
 | `EMPTY_RESPONSE`, `TRANSPORT` | Switch | **None** (no cooldown recorded; other sessions can still use the member) | — |
 | `CONTEXT_WINDOW_EXCEEDED`, `ABORTED`, `HTTP_400`, image output errors, other errors | Rethrow immediately | None | — |
+
+### When a cooldown can end early
+
+If a provider asks an entire account to wait longer than one hour, the pool skips that account for at most one hour. A new request can trigger a usage check during that time. The pool can lift the cooldown early only if a successful check started after the rejection, covers the requested model, and shows remaining included quota or spendable Codex credits. Missing, stale or failed lookups leave the cooldown in place.
+
+Usage checks never shorten waits of one hour or less, the default five-minute backoff, Claude per-model resets or Google AI Ultra monthly allowance limits. They also leave authentication and service failures untouched.
+
+If every member is cooling down due to quota or rate limits and fresh usage confirms all have exhausted their quota without spendable Codex credits, the pool returns `QUOTA` without sending an inference request. For retryable failures, the pool reports the earliest actual provider reset across members. For example, a single account with a 41-hour reset still reports 41 hours to the retry plugin for its `rateLimit.maxWaitMs` check.
 
 ## Per-Provider 429 Reset Signals and Waiting
 
@@ -88,9 +96,17 @@ When a 429 discloses no recognized reset instant, a single diagnostic line namin
 
 ## Codex Reset-Card Redemption Guardrails
 
-Manual banked-reset redemption (`src/providers/reset-redemption.ts`, triggered from **Settings → Subscriptions**) enforces strict safety checks so a reset card is never spent accidentally or double-submitted:
+[OpenAI's manual redemption rule](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex) requires more than 20% usage on at least one covered allowance. To reduce accidental spending, the plugin applies stricter limits in **Settings → Subscriptions**.
 
-1. **Manual two-step confirmation**: `prepareReset` fetches fresh usage, picks the soonest-expiring available reset credit, and issues a **single-use 60-second confirmation ticket**.
-2. **Eligibility floor**: redemption is blocked unless the fresh account-wide weekly window reports `>= 80%` used with a future `resetsAt` and no `resetCreditsError`.
-3. **No blind retries on ambiguity**: before calling Codex's `/consume` endpoint, the account is placed in an in-memory `uncertain` lock. If the consume call fails or times out with an ambiguous outcome, further reset attempts for that account remain blocked until verified in Codex.
-4. **Usage tracker split**: only after `/consume` returns confirmed `code: "reset"` does the redemption notify the usage tracker (`onRedeemed`) to split the account's `5h` and `weekly` windows at that exact timestamp.
+| Plan | When the plugin allows redemption |
+| --- | --- |
+| Plus, Business Standard | Weekly usage reaches 80%, or the 5-hour allowance is exhausted and the selected card expires within 72 hours (inclusive) |
+| Pro 100, 200, 500 | Weekly usage reaches 80% |
+| Go | Monthly usage reaches 80%. The plugin recognizes an `other` window lasting 28 to 31 days as monthly |
+
+The plugin checks `usage.plan` and blocks redemption for unknown plans or failed refreshes. Only current, account-wide allowances covered by the plan count toward eligibility and appear in the confirmation dialog. Model-specific limits do not count.
+
+1. The server refreshes usage and picks the earliest-expiring available card with a valid ID. Cards without an expiry date sort last and cannot qualify for the 72-hour exception.
+2. A single-use ticket binds that account and card for 60 seconds. After confirmation the server checks usage and the same card's current expiry again. If the card no longer qualifies, start a new confirmation.
+3. Only a confirmed `reset` splits the covered usage windows that showed usage. A `nothing_to_reset` response refreshes the display, reports that no card was spent and allows future attempts.
+4. A timeout or unrecognized response blocks further redemptions for that account in the current plugin process. Verify the card status in Codex before retrying.

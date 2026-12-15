@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { SubscriptionsSection } from '../src/client/SubscriptionsSection.js'
 import { en, zh } from '../src/client/locales.js'
@@ -21,11 +22,22 @@ let releaseStatus!: () => void
 const firstStatus = new Promise<void>(resolve => { releaseStatus = resolve })
 state.releaseStatus = releaseStatus
 let statusCalls = 0
+state.usageCalls = 0
+state.poolCooldown = true
 const rpc = { call: async (_channel: string, method: string, payload: any) => {
   const endpoint = method.split('.').at(-1)
   if (endpoint === 'status') {
+    if (state.statusPending) await state.statusPending
+    if (state.rejectStatus) throw new Error('Status unavailable')
     if (++statusCalls === 1) await firstStatus
-    return { ok: true, value: { providers: structuredClone(state.providers) } }
+    const value = { providers: structuredClone(state.providers), poolCooldown: state.poolCooldown }
+    if (state.delayStatus) await new Promise<void>(resolve => { state.resumeStatus = resolve })
+    return { ok: true, value }
+  }
+  if (endpoint === 'setPoolCooldown') {
+    if (state.failSave) return { ok: false, error: { message: 'disk full' } }
+    state.poolCooldown = payload.enabled
+    return { ok: true, value: { ok: true, cooldown: state.poolCooldown } }
   }
   if (endpoint === 'setGoogleOAuth') {
     const provider = state.providers['google-ai-ultra']
@@ -51,22 +63,28 @@ const rpc = { call: async (_channel: string, method: string, payload: any) => {
     state.providers[payload.provider].accounts = []
     return { ok: true, value: {} }
   }
-  if (endpoint === 'proxyGet') return { ok: true, value: { enabled: false, url: '', bypass: [], passwordSet: false } }
+  if (endpoint === 'proxyGet') {
+    if (state.proxyPending) await state.proxyPending
+    if (state.rejectProxy) throw new Error('Proxy unavailable')
+    return { ok: true, value: { enabled: false, url: '', bypass: [], passwordSet: false } }
+  }
   if (endpoint === 'prepareReset') {
     state.preparedReset = payload
-    return { ok: true, value: { ticket: 'test-ticket', expiresAt: Date.now() + 60_000, creditExpiresAt: state.resetExpiry, weeklyUsedPercent: 90 } }
+    return { ok: true, value: { ticket: 'test-ticket', expiresAt: Date.now() + 60_000,
+      creditExpiresAt: state.resetExpiry, planGroup: 'plusBusiness', basis: 'weekly', weeklyUsedPercent: 90 } }
   }
   if (endpoint === 'consumeReset') {
     state.consumedReset = payload
-    return { ok: true, value: {} }
+    return { ok: true, value: { ok: true, outcome: state.resetOutcome ?? 'reset' } }
   }
   if (endpoint === 'usage') {
+    state.usageCalls += 1
     if (payload.provider === 'google-ai-ultra') state.googleUsageCalls = (state.googleUsageCalls ?? 0) + 1
     if (payload.provider === 'codex') {
       const now = Date.now()
       state.resetExpiry = now + 86_400_000
       return { ok: true, value: {
-        supported: true, credits: { hasCredits: true, unlimited: false, balance: '12.5' },
+        supported: true, plan: 'plus', credits: { hasCredits: true, unlimited: false, balance: '12.5' },
         windows: [{ kind: 'weekly', usedPercent: payload.force ? 90 : 47, resetsAt: now + 86_400_000 }],
         resetCredits: [3, 1, 2].map(days => ({ id: String(days), expiresAt: now + days * 86_400_000 })),
       } }
@@ -79,4 +97,17 @@ const rpc = { call: async (_channel: string, method: string, payload: any) => {
 const dictionary = document.documentElement.lang === 'zh' ? zh : en
 const t = (key: keyof typeof en, params?: Record<string, unknown>) => dictionary[key]
   .replace(/\{(\w+)\}/g, (_, name: string) => String(params?.[name] ?? ''))
-createRoot(document.getElementById('root')!).render(<SubscriptionsSection rpc={rpc} t={t} />)
+
+function SettingsFixture() {
+  const [open, setOpen] = useState(true)
+  const [connection, setConnection] = useState(rpc)
+  const [dashboardOpen, setDashboardOpen] = useState(false)
+  return <>
+    <button onClick={() => setConnection({ ...rpc })}>Switch connection</button>
+    <button onClick={() => setOpen(!open)}>Toggle settings</button>
+    {open && <SubscriptionsSection rpc={connection} t={t}
+      openUsageDashboard={() => setDashboardOpen(true)} close={() => setOpen(false)} />}
+    {dashboardOpen && <h1>Usage dashboard</h1>}
+  </>
+}
+createRoot(document.getElementById('root')!).render(<SettingsFixture />)

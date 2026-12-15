@@ -21,10 +21,17 @@ export interface ImageAccountRequest<S extends ImageSession> {
 
 export class ImageAccountPool {
   // Deliberately separate from chat health: image quotas/entitlements need not match chat.
-  private readonly health = new PoolHealthRegistry()
+  private readonly health: PoolHealthRegistry
   private sticky = new WeakMap<object, Map<ImageProvider, string>>()
 
-  constructor(private readonly options: { enabled?: boolean; onWarn?: (message: string) => void } = {}) {}
+  constructor(private readonly options: { enabled?: boolean; cooldown?: boolean; onWarn?: (message: string) => void } = {}) {
+    this.health = new PoolHealthRegistry({ enabled: options.cooldown !== false })
+  }
+
+  /** Apply the Settings toggle to image accounts as well as chat accounts. */
+  setCooldown(enabled: boolean): void {
+    this.health.setEnabled(enabled)
+  }
 
   /** Login/logout clears cooling image members and stale session affinity. */
   clear(provider: ImageProvider, account?: string): void {
@@ -95,7 +102,7 @@ export class ImageAccountPool {
       const delay = failure.failure.providerRetryAfterMs ?? (['RATE_LIMIT', QUOTA_EXCEEDED_CODE].includes(failure.code)
         ? DEFAULT_QUOTA_COOLDOWN_MS
         : [ACCOUNT_SUSPENDED_CODE, 'AUTH', 'INVALID_CREDENTIAL', 'MISSING_CREDENTIAL'].includes(failure.code) ? AUTH_COOLDOWN_MS : TRANSIENT_COOLDOWN_MS)
-      this.health.markUnavailable(key, delay, failure.code, Date.now(), failure)
+      this.health.markUnavailable(key, delay, failure.code, Date.now(), { failure })
       this.options.onWarn?.(`image pool ${provider}: account ${members.indexOf(account) + 1}/${members.length} rejected (${failure.code}); checking remaining accounts`)
       failures.push(failure)
     }

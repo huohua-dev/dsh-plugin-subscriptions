@@ -14,7 +14,7 @@
  * here without React and without an RPC channel.
  */
 
-import './css-hook.js'
+import './host-ui-hook.js'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { AccountStatus, ProviderStatus } from '../src/client/SubscriptionsSection.js'

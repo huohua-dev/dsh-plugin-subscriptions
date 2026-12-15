@@ -28,8 +28,13 @@ import type { CopilotSession } from '../auth/store.js'
 import type { ProviderId } from '../auth/store.js'
 import type { PoolAdapter } from './pool.js'
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment'
-import { resolveImages } from '../translate/resolved.js'
-import type { TranslatableBlock, TranslatableMessage } from '../translate/resolved.js'
+import {
+  hostSupportsImageOffload,
+  IMAGE_OFFLOAD_REQUIRED,
+  reactiveImageOffloadCount,
+  resolveImages,
+} from '../translate/resolved.js'
+import type { HostPathMapper, ImageRequestLimit, TranslatableBlock, TranslatableMessage } from '../translate/resolved.js'
 import {
   streamChatCompletions,
   toChatMessages,
@@ -970,6 +975,16 @@ export class CopilotResponsesItemNormalizer {
   }
 }
 
+/**
+ * Outgoing per-image cap for Copilot requests. GitHub documents a default
+ * `capabilities.limits.vision.max_prompt_image_size` of 3 MiB (3,145,728 bytes)
+ * per image, and the `/chat/completions` gateway enforces an undocumented ~5 MiB
+ * total HTTP request body cap. Re-encoding heavy lossless screenshots (over
+ * 1 MB) and capping the long edge at 2000px keeps far more screenshots within
+ * the gateway body limit before older ones need to be offloaded.
+ */
+export const COPILOT_IMAGE_LIMIT: ImageRequestLimit = { maxEdge: 2000, maxBytes: 3_145_728, softBytes: 1_000_000 }
+
 /** Constructor dependencies for {@link CopilotAdapter}. */
 export interface CopilotAdapterOptions {
   models: readonly ModelEntry[]
@@ -985,6 +1000,8 @@ export interface CopilotAdapterOptions {
   fetchFn?: FetchFn
   /** Resolve the attachment service per request; absent means image requests fail loudly. */
   resolveAttachments?: () => AttachmentStore | undefined
+  /** Resolve the execution filesystem's host-path mapper so offloaded image text names a read-only copy. */
+  resolveHostPathMapper?: () => HostPathMapper | undefined
   /** Durable catalog store seeding capability metadata across restarts. */
   catalogStore?: CatalogPersistence
   onCatalogChanged?: () => void
@@ -1421,7 +1438,13 @@ export class CopilotAdapter extends LlmAdapter {
     const options = outputLimit === undefined || requested.maxTokens === undefined || requested.maxTokens <= outputLimit
       ? requested
       : { ...requested, maxTokens: outputLimit }
-    const messages = await resolveImages(options.messages, this.options.resolveAttachments?.(), signal)
+    const messages = await resolveImages(
+      options.messages,
+      this.options.resolveAttachments?.(),
+      signal,
+      COPILOT_IMAGE_LIMIT,
+      this.options.resolveHostPathMapper?.(),
+    )
     const hasVision = hasVisionBlocks(messages)
     const effectiveOptions = maxOutputTokens !== undefined
       && options.maxTokens !== undefined
@@ -1436,7 +1459,7 @@ export class CopilotAdapter extends LlmAdapter {
         callId => this.replayFor(replayScopeKey, callId),
       ))
       : copilotChatRequestBody(effectiveOptions, toChatMessages(messages, effectiveOptions.system))
-    return proxiedFetch(wire === 'responses' ? COPILOT_RESPONSES_URL : COPILOT_API_URL, {
+    const response = await proxiedFetch(wire === 'responses' ? COPILOT_RESPONSES_URL : COPILOT_API_URL, {
       method: 'POST',
       headers: {
         'authorization': `Bearer ${session.accessToken}`,
@@ -1447,5 +1470,24 @@ export class CopilotAdapter extends LlmAdapter {
       body: JSON.stringify(body),
       signal,
     })
+    if (response.status === 413 && hostSupportsImageOffload()) {
+      // Copilot's gateway body-size cap is undocumented and differs by
+      // endpoint/model (e.g. ~5 MiB on `/chat/completions`, higher on
+      // `/responses`). Rather than hardcoding every gateway limit, convert
+      // a 413 carrying retained inline images into IMAGE_OFFLOAD_REQUIRED
+      // so the host's image-offload executor drops the oldest images and
+      // retries automatically.
+      const offloadImages = reactiveImageOffloadCount(messages)
+      if (offloadImages > 0) {
+        await response.body?.cancel().catch(() => {})
+        throw new LlmError(
+          `copilot API rejected the request as too large (HTTP 413); `
+          + `offloading ${offloadImages} oldest image(s) to retry`,
+          IMAGE_OFFLOAD_REQUIRED,
+          { status: 413, offloadImages } as ErrorOptions,
+        )
+      }
+    }
+    return response
   }
 }

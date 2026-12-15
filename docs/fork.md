@@ -8,6 +8,7 @@ This fork tracks [V1ki/dsh-plugin-subscriptions](https://github.com/V1ki/dsh-plu
 - **Claude token import** — paste a `claude setup-token` (`sk-ant-oat01-…`) token as a non-refreshing Claude account.
 - **Per-account proxy and Test model fetch** — see [Account and model management](./account-management.md#testing-one-accounts-proxy).
 - **Pools never spend Codex credits** — an account with an exhausted applicable window is skipped regardless of its purchased-credit balance (upstream keeps credit-funded Codex accounts as a last resort); the usage badge says so, and a zero balance is not shown.
+- **Transient failures are never parked** — a `SERVER` failure without a Codex overload hint, a `TIMEOUT`, a `TRANSPORT` error or an empty response fails over within the request and leaves no cooldown. Upstream's **Remember failed accounts (cooldown)** switch (`pool.cooldown`, `0.11.0`) therefore governs rate-limit, quota, credential and plan-availability parks only. An exhausted pool reports a member that recovers by waiting ahead of another account's credential failure, and an exhausted quota keeps its stop notice even in a single-account pool.
 - **Rate-limit waits are opt-in** — `rateLimit.wait` defaults to `false`; `QUOTA` failures never auto-retry.
 - **Prebuilt `dist` branch** — install with `dsh plugin --profile web add github:huohua-dev/dsh-plugin-subscriptions#dist`; [`dist.yml`](../.github/workflows/dist.yml) rebuilds it on every push to `main` (the tree has `lib/` and a `package.json` without lifecycle scripts, so pnpm has nothing to build or approve).
 

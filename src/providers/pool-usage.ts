@@ -40,6 +40,31 @@ export interface MemberQuota {
   urgency: number
   /** Epoch ms of the snapshot this was computed from; 0 when none. */
   fetchedAt: number
+  /**
+   * True only when scored from a fresh, successful, supported snapshot that
+   * contained at least one window applicable to this member. Absent for
+   * unsupported providers, fetch errors, negative-cache fallbacks, stale SWR
+   * reads, and snapshots without an applicable window.
+   */
+  freshEvidence?: true
+}
+
+/** Options controlling freshness requirements for {@link PoolUsageTracker.quotaFor}. */
+export interface QuotaLookupOptions {
+  /** Await a live refresh when the cached snapshot is stale instead of serving SWR. */
+  fresh?: boolean
+  /** Require a snapshot fetched at or after this epoch ms (still respects failure cooldowns). */
+  minFetchedAt?: number
+}
+
+/** Options controlling cache-bypass pacing for {@link PoolUsageTracker.snapshotFor}. */
+export interface UsageSnapshotOptions {
+  /**
+   * Minimum interval in ms between forced cache bypasses for one account
+   * (used by status-bar badge clicks with `resetPoolHealth: false`).
+   * Omitted by Settings' manual Refresh, which always bypasses a fresh snapshot.
+   */
+  minForceIntervalMs?: number
 }
 
 /** A successful snapshot, cached until `ttlMs` (or the entry's own `cooldownMs`) elapses. */
@@ -88,6 +113,9 @@ type CacheEntry = SnapshotEntry | FailureEntry
 export class PoolUsageTracker {
   private readonly entries = new Map<string, CacheEntry>()
   private readonly inflight = new Map<string, Promise<ProviderUsage>>()
+  private readonly expiredFetches = new WeakSet<Promise<ProviderUsage>>()
+  /** Start timestamp of the last rate-limited forced refresh per `provider/account`. */
+  private readonly lastLimitedForceAt = new Map<string, number>()
 
   constructor(
     private readonly fetcherFor: (provider: ProviderId, account: string) => (() => Promise<ProviderUsage>) | undefined,
@@ -107,29 +135,34 @@ export class PoolUsageTracker {
    * @param member - the pool member to score (account resolved).
    * @returns availability plus the urgency score.
    */
-  async quotaFor(member: ConcretePoolMember, normalized = false): Promise<MemberQuota> {
+  async quotaFor(member: ConcretePoolMember, normalized = false, options?: QuotaLookupOptions): Promise<MemberQuota> {
     const key = `${member.provider}/${member.account}`
     const fetcher = this.fetcherFor(member.provider, member.account)
     if (fetcher === undefined) return { available: true, urgency: 0, fetchedAt: 0 }
     const entry = this.entries.get(key)
+    const minFetchedAt = options?.minFetchedAt ?? Number.NEGATIVE_INFINITY
     if (entry !== undefined) {
-      const fresh = Date.now() - entry.at < (entry.cooldownMs ?? this.ttlMs)
+      const withinWindow = Date.now() - entry.at < (entry.cooldownMs ?? this.ttlMs)
       if (entry.snapshot !== undefined) {
-        const quota = this.score(member, entry, normalized)
+        const fresh = withinWindow && entry.at >= minFetchedAt
+        const quota = this.score(member, entry, normalized, fresh)
         if (fresh) return quota
-        if (!quota.exhausted && entry.at !== Number.NEGATIVE_INFINITY) {
+        if (options?.fresh !== true && !quota.exhausted && entry.at !== Number.NEGATIVE_INFINITY) {
           void this.refresh(key, fetcher).catch(() => undefined)
           return quota
         }
         // A reset may have restored the subscription since the last lookup.
-      } else if (fresh) {
+      } else if (withinWindow) {
         return this.failedQuota(member, entry.error, entry.lastSnapshot)
       }
       // The cooldown expired: fall through to a fresh, blocking attempt.
     }
     try {
       const snapshot = await this.refresh(key, fetcher)
-      return this.score(member, { snapshot, at: Date.now() }, normalized)
+      const stored = this.entries.get(key)
+      const current = stored?.snapshot === snapshot ? stored : undefined
+      const fresh = current !== undefined && Number.isFinite(current.at) && current.at >= minFetchedAt
+      return this.score(member, { snapshot, at: current?.fetchedAt ?? Date.now() }, normalized, fresh)
     } catch (error: unknown) {
       return this.failedQuota(member, error, entry?.snapshot ?? entry?.lastSnapshot)
     }
@@ -154,16 +187,28 @@ export class PoolUsageTracker {
    *   manual Refresh button). A live failure cooldown is never bypassed —
    *   retrying through it is exactly what turns a 429 into a permanent
    *   lockout, so even a forced call still answers from the negative cache.
+   * @param options - optionally limit repeated cache bypasses for a badge.
    * @returns `{ supported: false }` when the provider has no usage fetcher.
    */
-  async snapshotFor(provider: ProviderId, account: string, force = false): Promise<ProviderUsage> {
+  async snapshotFor(
+    provider: ProviderId,
+    account: string,
+    force = false,
+    options?: UsageSnapshotOptions,
+  ): Promise<ProviderUsage> {
     const fetcher = this.fetcherFor(provider, account)
     if (fetcher === undefined) return { supported: false }
     const key = `${provider}/${account}`
+    const now = Date.now()
     const entry = this.entries.get(key)
-    if (entry !== undefined && Date.now() - entry.at < (entry.cooldownMs ?? this.ttlMs)) {
+    const interval = force ? options?.minForceIntervalMs : undefined
+    const last = this.lastLimitedForceAt.get(key)
+    const limited = interval !== undefined && last !== undefined && now - last < interval
+    if (entry !== undefined && now - entry.at < (entry.cooldownMs ?? this.ttlMs)) {
       if (entry.snapshot !== undefined) {
-        if (!force) return entry.snapshot
+        // A second tab joins the first tab's pending refresh, even when it
+        // cannot initiate a new one. Expired snapshots always fall through.
+        if (!force || (limited && !this.inflight.has(key))) return entry.snapshot
       } else if (entry.lastSnapshot !== undefined) {
         // A stale-but-real snapshot beats surfacing the cooldown error to
         // every display surface — this is what was previously showing, so
@@ -174,6 +219,7 @@ export class PoolUsageTracker {
         throw entry.error
       }
     }
+    if (interval !== undefined && !limited) this.lastLimitedForceAt.set(key, now)
     try {
       return await this.refresh(key, fetcher)
     } catch (error: unknown) {
@@ -200,8 +246,13 @@ export class PoolUsageTracker {
   }
 
   /** Decorate a copy for UI consumers; raw snapshots and routing stay unchanged. */
-  async displaySnapshotFor(provider: ProviderId, account: string, force = false): Promise<ProviderUsage> {
-    const snapshot = await this.snapshotFor(provider, account, force)
+  async displaySnapshotFor(
+    provider: ProviderId,
+    account: string,
+    force = false,
+    options?: UsageSnapshotOptions,
+  ): Promise<ProviderUsage> {
+    const snapshot = await this.snapshotFor(provider, account, force, options)
     const entry = this.entries.get(`${provider}/${account}`)
     if (!entry) return snapshot
     const fetchedAt = entry.snapshot !== undefined ? (entry.fetchedAt ?? entry.at) : entry.lastSnapshotAt
@@ -218,6 +269,10 @@ export class PoolUsageTracker {
   expire(provider: ProviderId, account: string): void {
     const key = `${provider}/${account}`
     const entry = this.entries.get(key)
+    // A background lookup started before this failure can finish after it.
+    // Preserve its result for display, but never use it to lift the new cooldown.
+    const pending = this.inflight.get(key)
+    if (pending) this.expiredFetches.add(pending)
     // Respect a usage-endpoint cooldown; inference errors do not lift it.
     if (entry?.snapshot !== undefined) this.entries.set(key, { ...entry, at: Number.NEGATIVE_INFINITY })
   }
@@ -225,11 +280,16 @@ export class PoolUsageTracker {
   /** Drop cached snapshots: one account, or a whole provider when `account` is omitted. */
   invalidate(provider: ProviderId, account?: string): void {
     if (account !== undefined) {
-      this.entries.delete(`${provider}/${account}`)
+      const key = `${provider}/${account}`
+      this.entries.delete(key)
+      this.lastLimitedForceAt.delete(key)
       return
     }
     for (const key of [...this.entries.keys()]) {
       if (key.startsWith(`${provider}/`)) this.entries.delete(key)
+    }
+    for (const key of [...this.lastLimitedForceAt.keys()]) {
+      if (key.startsWith(`${provider}/`)) this.lastLimitedForceAt.delete(key)
     }
   }
 
@@ -255,11 +315,16 @@ export class PoolUsageTracker {
       pending = fetcher().then(
         (snapshot) => {
           const fetchedAt = Date.now()
-          this.entries.set(key, { snapshot, at: fetchedAt, fetchedAt })
+          const at = pending && this.expiredFetches.has(pending) ? Number.NEGATIVE_INFINITY : fetchedAt
+          this.entries.set(key, { snapshot, at, fetchedAt })
           return snapshot
         },
         (error: unknown) => {
-          if (!isMissingOrInvalidCredential(error)) {
+          if (isMissingOrInvalidCredential(error)) {
+            // A missing login never reaches the provider and must not consume
+            // the next badge refresh after the credentials become available.
+            this.lastLimitedForceAt.delete(key)
+          } else {
             this.entries.set(key, {
               error,
               at: Date.now(),
@@ -279,8 +344,11 @@ export class PoolUsageTracker {
   }
 
   /** Score one member against a snapshot's windows. */
-  private score(member: ConcretePoolMember, entry: SnapshotEntry, normalized = false): MemberQuota {
-    const windows = (entry.snapshot.windows ?? []).filter(window => windowApplies(window, member.model, member.provider))
+  private score(member: ConcretePoolMember, entry: SnapshotEntry, normalized = false, fresh = false): MemberQuota {
+    const windows = entry.snapshot.supported
+      ? (entry.snapshot.windows ?? []).filter(window =>
+        Number.isFinite(window.usedPercent) && windowApplies(window, member.model, member.provider))
+      : []
     let available = true
     let urgency = 0
     for (const window of windows) {
@@ -288,7 +356,13 @@ export class PoolUsageTracker {
       urgency = Math.max(urgency, normalized ? normalizedWindowUrgency(window, Date.now()) : windowUrgency(window))
     }
     const exhausted = windows.some(window => window.usedPercent >= QUOTA_EXHAUSTED_PERCENT)
-    return { available, urgency, fetchedAt: entry.at, ...exhausted ? { exhausted: true as const } : {} }
+    return {
+      available,
+      urgency,
+      fetchedAt: entry.at,
+      ...fresh && windows.length > 0 ? { freshEvidence: true as const } : {},
+      ...exhausted ? { exhausted: true as const } : {},
+    }
   }
 }
 

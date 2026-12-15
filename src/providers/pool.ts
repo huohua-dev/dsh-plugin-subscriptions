@@ -25,7 +25,14 @@ import type { ProviderId } from '../auth/store.js'
 import type { AccountAwareAdapter } from './accounts.js'
 import type { ConcretePoolMember, PoolDefinition, PoolMemberRef } from './pool-family.js'
 import { poolKey } from './pool-family.js'
-import { accountKey, classifyPoolFailure, memberKey, PoolHealthRegistry } from './pool-health.js'
+import {
+  accountKey,
+  classifyPoolFailure,
+  isQuotaCooldownReason,
+  memberKey,
+  PoolHealthRegistry,
+  recoveryHintUntil,
+} from './pool-health.js'
 import type { MemberQuota, PoolUsageTracker } from './pool-usage.js'
 import { llmErrorFromFailure, withAbortSignal } from './common.js'
 import { allowanceDecision, GOOGLE_ALLOWANCE_LIMIT_CODE } from './google-ai-ultra-errors.js'
@@ -265,12 +272,20 @@ export class PoolAdapter extends LlmAdapter {
     const candidates = await withAbortSignal(() => this.select(options.model, members, options.sessionId), options.signal)
     if (candidates.length === 0) throw this.exhausted(options.model, members)
     const failures = new Map<ConcretePoolMember, LlmError>()
+    // When each member failed: an upstream retry delay counts from its own failure,
+    // not from the end of a slow failover.
+    const failedAts = new Map<ConcretePoolMember, number>()
     let last: ConcretePoolMember | undefined
     let tried = 0
+    // Account-wide failures also rule out sibling models for this request,
+    // even when the shared registry does not keep records between requests.
+    const rejectedAccounts = new Set<string>()
     for (const member of candidates) {
       options.signal?.throwIfAborted()
       const adapter = this.options.adapters[member.provider]
-      if (adapter === undefined) continue
+      const account = accountKey(member.provider, member.account)
+      if (!adapter || rejectedAccounts.has(account)
+        || !this.options.health.isMemberAvailable(member.provider, member.account, member.model)) continue
       tried += 1
       const iterator = streamAccountWithReplay(
         adapter, { ...options, provider: member.provider }, member.account, member.model, this.options.onRequestEnd,
@@ -297,15 +312,18 @@ export class PoolAdapter extends LlmAdapter {
         options.signal?.throwIfAborted()
         const classification = classifyPoolFailure(error, member.provider)
         if (classification.action === 'throw') throw error
+        const failedAt = Date.now()
         if ('cooldownMs' in classification) {
+          if (classification.scope === 'account') rejectedAccounts.add(account)
           this.options.health.markUnavailable(
-            classification.scope === 'account'
-              ? accountKey(member.provider, member.account)
-              : memberKey(member.provider, member.account, member.model),
+            classification.scope === 'account' ? account : memberKey(member.provider, member.account, member.model),
             classification.cooldownMs,
             classification.reason,
-            Date.now(),
-            error instanceof LlmError ? error : undefined,
+            failedAt,
+            {
+              ...classification.retryAfterMs === undefined ? {} : { retryAfterMs: classification.retryAfterMs },
+              ...error instanceof LlmError ? { failure: error } : {},
+            },
           )
           // Re-poll after quota failure, preserving known exhaustion on other
           // model lanes if that lookup fails. Usage-endpoint cooldowns remain.
@@ -314,13 +332,20 @@ export class PoolAdapter extends LlmAdapter {
             this.options.usage.expire(member.provider, member.account)
           }
         }
-        this.options.onWarn(
-          `pool "${options.model}": ${memberLabel(member)} failed before any output`
-          + ` (${describeFailure(error)}); trying the next member`,
-        )
-        failures.set(member, error instanceof LlmError
-          ? error
-          : new LlmError(describeFailure(error), 'TRANSPORT', { cause: error }))
+        if (tried < candidates.length) {
+          this.options.onWarn(
+            `pool "${options.model}": ${memberLabel(member)} failed before any output`
+            + ` (${describeFailure(error)}); trying the next member`,
+          )
+        }
+        if (error instanceof LlmError) {
+          failures.set(member, error)
+        } else {
+          const wrapped = new LlmError(describeFailure(error), 'TRANSPORT', { cause: error })
+          wrappedFailures.add(wrapped)
+          failures.set(member, wrapped)
+        }
+        failedAts.set(member, failedAt)
         last = member
         continue
       }
@@ -346,7 +371,7 @@ export class PoolAdapter extends LlmAdapter {
       }
       return
     }
-    throw this.exhausted(options.model, members, failures, last, tried)
+    throw this.exhausted(options.model, members, failures, last, tried, failedAts)
   }
 
   /**
@@ -361,20 +386,58 @@ export class PoolAdapter extends LlmAdapter {
     members: ConcretePoolMember[],
     sessionId: GenerateOptions['sessionId'],
   ): Promise<ConcretePoolMember[]> {
-    const usable = members.filter(member =>
-      this.options.adapters[member.provider] !== undefined
-      && this.options.health.isMemberAvailable(member.provider, member.account, member.model))
-    if (usable.length === 0) return []
-    const quotas = new Map<ConcretePoolMember, MemberQuota>(
-      await Promise.all(usable.map(async member => [member, await this.options.usage.quotaFor(member, this.options.strategy === 'quota_normalized')] as const)),
-    )
+    const routable = members.filter(member => this.options.adapters[member.provider] !== undefined)
+    const now = Date.now()
+    const normalized = this.options.strategy === 'quota_normalized'
+    const { health, usage } = this.options
+    const healthy: ConcretePoolMember[] = []
+    const parked: ConcretePoolMember[] = []
+    for (const member of routable) {
+      const blockers = health.blockingRecords(member.provider, member.account, member.model, now)
+      if (blockers.length === 0) healthy.push(member)
+      else if (blockers.every(record => isQuotaCooldownReason(record.reason))) parked.push(member)
+    }
+
+    // Check short or model-specific limits only for an all-quota diagnosis.
+    // Only a long account-wide hint can be released before its internal expiry.
+    const allParked = parked.length > 0 && parked.length === routable.length
+    const quotas = new Map<ConcretePoolMember, MemberQuota>()
+    const scoreHealthy = healthy.map(async member => {
+      quotas.set(member, await usage.quotaFor(member, normalized))
+    })
+    const checkParked = parked.map(async member => {
+      const { provider, account, model } = member
+      const target = health.reconcilableQuotaRecord(provider, account, model, now)
+      if (!target && !allParked) return
+      const recordedAt = target?.recordedAt ?? health.latestBlockingRecordedAt(provider, account, model, now)
+      const quota = await usage.quotaFor(member, normalized, {
+        fresh: true,
+        ...recordedAt === undefined ? {} : { minFetchedAt: recordedAt },
+      })
+      quotas.set(member, quota)
+      if (target && quota.freshEvidence && !quota.exhausted && health.releaseQuotaRecord(target.key, target.id)) {
+        this.options.onWarn(`pool: released ${memberLabel(member)} from a quota cooldown — the usage snapshot still reports available quota`)
+      }
+    })
+    await Promise.all([...scoreHealthy, ...checkParked])
+
+    // Another request may have released a shared record or installed a new
+    // blocker while a slower account was being checked. Decide after all reads.
+    const checkedAt = Date.now()
+    const usable = [...healthy, ...parked].filter(member => quotas.has(member)
+      && health.isMemberAvailable(member.provider, member.account, member.model, checkedAt))
+    if (usable.length === 0) {
+      if (allParked && parked.every(member => {
+        const quota = quotas.get(member)
+        return quota?.freshEvidence && quota.exhausted
+          && health.blockingRecords(member.provider, member.account, member.model, checkedAt)
+            .every(record => isQuotaCooldownReason(record.reason))
+      })) throw this.quotaExhaustedError(poolId)
+      return []
+    }
     const eligible = usable.filter(member => !quotas.get(member)?.exhausted)
     if (eligible.length === 0) {
-      const message = `pool "${poolId}": all currently usable accounts have exhausted subscription quota (>=100% in an applicable window).`
-        + ' Request stopped to avoid spending paid credits. Wait for a quota reset, or refresh this account’s usage in Settings > Subscriptions after using a reset card.'
-        + ' 订阅额度已耗尽，已停止请求以避免消耗付费 credits；使用重置卡后，请在设置 → 订阅中刷新对应账号的用量。'
-      this.options.onWarn(message)
-      throw new LlmError(message, QUOTA_EXCEEDED_CODE)
+      throw this.quotaExhaustedError(poolId)
     }
     const stickyMember = sessionId === undefined
       ? undefined
@@ -404,6 +467,15 @@ export class PoolAdapter extends LlmAdapter {
     return [...scored, ...nearFull]
   }
 
+  /** Actionable QUOTA error when every usable account is exhausted: the pool never spills into paid credits. */
+  private quotaExhaustedError(poolId: string): LlmError {
+    const message = `pool "${poolId}": all currently usable accounts have exhausted subscription quota (>=100% in an applicable window).`
+      + ' Request stopped to avoid spending paid credits. Wait for a quota reset, or refresh this account’s usage in Settings > Subscriptions after using a reset card.'
+      + ' 订阅额度已耗尽，已停止请求以避免消耗付费 credits；使用重置卡后，请在设置 → 订阅中刷新对应账号的用量。'
+    this.options.onWarn(message)
+    return new LlmError(message, QUOTA_EXCEEDED_CODE)
+  }
+
   /** Pin the serving member to the session (with bounded memory). */
   private remember(poolId: string, sessionId: GenerateOptions['sessionId'], member: ConcretePoolMember): void {
     if (sessionId === undefined) return
@@ -422,11 +494,17 @@ export class PoolAdapter extends LlmAdapter {
    * of this request, or the health record (with the failure that parked it)
    * that kept a member out of the candidate set. A member is blocked until
    * both its member and account cooldowns expire; the recovery hint is scoped
-   * to THIS pool's members (the health registry is shared across pools).
+   * to THIS pool's members (the health registry is shared across pools) and
+   * is the provider's genuine reset when that is later than the capped
+   * internal cooldown. With cooldowns off no record exists, and the hint is
+   * the failed members' own upstream deadlines.
    *
    * A transiently failed member is preferred over another account's terminal
    * quota/auth failure so the retry path stays visible; only when every
-   * account is out of quota is the task told to stop.
+   * account is out of quota is the task told to stop. A single-member pool
+   * keeps its member's error as thrown (message and identity), adding only a
+   * recovery delay the error itself did not carry; an exhausted quota still
+   * gets the stop notice.
    */
   private exhausted(
     model: string,
@@ -434,12 +512,29 @@ export class PoolAdapter extends LlmAdapter {
     failures = new Map<ConcretePoolMember, LlmError>(),
     last?: ConcretePoolMember,
     tried = 0,
+    failedAts = new Map<ConcretePoolMember, number>(),
   ): LlmError {
+    const routable = pool.filter(member => this.options.adapters[member.provider] !== undefined)
     const now = Date.now()
-    const allowance = this.allowanceExhausted(model, pool, now, last === undefined ? undefined : failures.get(last))
+    const health = this.options.health
+    const lastFailure = last === undefined ? undefined : failures.get(last)
+    const allowance = this.allowanceExhausted(model, routable, now, lastFailure)
     if (allowance !== undefined) return allowance
-    const reasons = pool.flatMap(member => {
-      const blocker = this.options.health.memberBlocker(member.provider, member.account, member.model, now)
+    // An exhausted quota keeps the pool's stop notice below, even for one account.
+    if (pool.length === 1 && last !== undefined && lastFailure !== undefined
+      && !wrappedFailures.has(lastFailure) && lastFailure.code !== QUOTA_EXCEEDED_CODE) {
+      this.options.onWarn(`pool "${model}": ${memberLabel(last)} failed (${describeFailure(lastFailure)})`)
+      const blocker = health.memberBlocker(last.provider, last.account, last.model, now)
+      if (lastFailure.failure.providerRetryAfterMs === undefined && blocker !== undefined) {
+        return llmErrorFromFailure(
+          { ...lastFailure.failure, providerRetryAfterMs: Math.max(recoveryHintUntil(blocker) - now, 1) },
+          { cause: lastFailure },
+        )
+      }
+      return lastFailure
+    }
+    const reasons = routable.flatMap(member => {
+      const blocker = health.memberBlocker(member.provider, member.account, member.model, now)
       const failure = blocker?.failure ?? failures.get(member)
         ?? (blocker === undefined ? undefined : llmErrorFromFailure({ message: `account unavailable (${blocker.reason})`, code: blocker.reason }))
       if (failure === undefined) return []
@@ -451,9 +546,11 @@ export class PoolAdapter extends LlmAdapter {
           ? blocker.reason
           : describeFailure(failure),
         key: blocker?.key ?? memberLabel(member),
+        // A member cannot serve until every record blocking it recovers; the
+        // advertised wait is the provider's genuine reset, not the capped park.
         retryAfterMs: blocker === undefined
-          ? failure.failure.providerRetryAfterMs
-          : Math.max(1, blocker.unavailableUntil - now),
+          ? remainingRetryAfterMs(failure, failedAts.get(member), now)
+          : Math.max(1, recoveryHintUntil(blocker) - now),
       }]
     })
     const retryable = reasons.filter(({ failure }) => TRANSIENT_CODES.has(failure.code))
@@ -480,7 +577,7 @@ export class PoolAdapter extends LlmAdapter {
       const wait = formatDuration(retryAfterMs)
       message += tried > 0 ? `; earliest member recovers in ${wait}` : ` recovers in ${wait}`
     }
-    const allQuota = reasons.length === pool.length && reasons.every(item => item.failure.code === QUOTA_EXCEEDED_CODE)
+    const allQuota = reasons.length === routable.length && reasons.every(item => item.failure.code === QUOTA_EXCEEDED_CODE)
     if (allQuota) {
       message += '; subscription quota exhausted for all available accounts;'
         + ' task stopped until quota resets or another account is added'
@@ -510,7 +607,7 @@ export class PoolAdapter extends LlmAdapter {
       || ![...accounts].every(key => health.coolingRecord(key, now)?.reason === GOOGLE_ALLOWANCE_LIMIT_CODE)) return undefined
     const cooling = health.earliestRecoveryRecord(accounts, now)
     if (cooling === undefined) return undefined
-    const retryAfterMs = Math.max(cooling.unavailableUntil - now, 1)
+    const retryAfterMs = Math.max(recoveryHintUntil(cooling) - now, 1)
     const allowance = allowanceDecision(retryAfterMs / 1000)
     const message = `pool "${model}" exhausted. ${allowance.message}`
     this.options.onWarn(message)
@@ -524,8 +621,23 @@ export class PoolAdapter extends LlmAdapter {
   }
 }
 
+/** Failures this adapter wrapped itself: the member threw something that was not an LlmError. */
+const wrappedFailures = new WeakSet<LlmError>()
+
 /** Failure codes a member recovers from without quota or credential intervention. */
 const TRANSIENT_CODES: ReadonlySet<string> = new Set(['RATE_LIMIT', 'SERVER', 'TIMEOUT', 'TRANSPORT', EMPTY_RESPONSE_CODE])
+
+/**
+ * What is left of a failure's own upstream retry delay, counted from when the
+ * member failed. Undefined when it disclosed none or the delay already passed:
+ * the member can be retried at once.
+ */
+function remainingRetryAfterMs(failure: LlmError, failedAt: number | undefined, now: number): number | undefined {
+  const hint = failure.failure.providerRetryAfterMs
+  if (hint === undefined || !Number.isFinite(hint) || hint <= 0) return undefined
+  const remaining = (failedAt ?? now) + hint - now
+  return remaining > 0 ? remaining : undefined
+}
 
 /** `CODE: message` for an LlmError, the message alone otherwise. */
 function describeFailure(error: unknown): string {

@@ -33,7 +33,9 @@ Type checking runs inside both `pnpm build` (`tsc`) and `pnpm test` (`tsc -p tsc
 
 ## Offline Playwright UI regression checks
 
-Seven standalone browser scripts under `test/*-browser.mjs` bundle React fixtures via the installed `rolldown` package and drive headless Chromium completely offline (no live DSH server, no real accounts or credentials).
+Nine standalone browser scripts under `test/*-browser.mjs` bundle React fixtures via the installed `rolldown` package and drive headless Chromium completely offline (no live DSH server, no real accounts or credentials).
+
+DSH 0.3 provides UI components through its browser entry. Unit and browser tests use `test/host-primitives.cjs` to load the published client factories. The installed plugin uses the host module loader.
 
 Point `PLAYWRIGHT_PATH` to a local Playwright package directory (optionally set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use a custom Chromium binary):
 
@@ -59,6 +61,12 @@ PLAYWRIGHT_PATH=/path/to/playwright node test/settings-help-browser.mjs
 
 # 7. Status-bar usage badge visibility modes, storage error resilience, bilingual setting & narrow layout
 PLAYWRIGHT_PATH=/path/to/playwright node test/subscription-usage-browser.mjs
+
+# 8. Compact quota bars and budget targets
+PLAYWRIGHT_PATH=/path/to/playwright node test/compact-quota-browser.mjs
+
+# 9. Quota refresh, shared requests and failure recovery
+PLAYWRIGHT_PATH=/path/to/playwright node test/subscription-usage-refresh-browser.mjs
 
 ```
 

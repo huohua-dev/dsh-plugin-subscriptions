@@ -39,7 +39,7 @@
   2. `length`：服务商披露精确窗口时长（`codex` 通过 `limit_window_seconds`）。
   3. `nominal`：固定名义时长（`5h` 或 `7d`，用于 `claude` 及兜底场景；月度窗口无固定名义时长）。
   4. `previous-reset`：直接衔接上一个窗口的 `resetsAt`。
-  5. `redemption`：插件内确认兑换 Codex 重置卡的精确时刻（同时切分 `5h` 与 `weekly` 窗口）。
+  5. `redemption` 记录插件内确认兑换 Codex 重置卡的精确时刻。追踪器只切分套餐覆盖、且在提交前复核时已有用量的账号级窗口。剩余 100% 的额度沿用原来的重置时间。
   6. `first-usage` / `observed`：Window 0 或无上述规则可用时的兜底起点（例如外部触发提前重置后首次观测到新窗口）。
 - **提前重置识别与抖动容差**：若新观测到的重置时间与当前打开窗口的 `resetsAt` 差值在 `60s` 以内（`RESET_MATCH_TOLERANCE_MS`），视为同一窗口（吸收相对字段 `reset_after_seconds` 的请求延迟抖动）；差值大于 `60s` 则将旧窗口标记为 `ended-early`（`endReason: 'detected'`）并开启新窗口。
 
@@ -74,11 +74,14 @@ Qwen 的推理 Key 用于发起模型请求。额度数据来自关联在同一�
 **设置 → 订阅** 页面与输入框 **订阅用量胶囊** 共享两层实时额度缓存：
 
 1. **服务端缓存（`PoolUsageTracker`，`src/providers/pool-usage.ts`）**：
+   - 关闭账号池（`pool.enabled: false`）后，额度缓存仍然生效。同一账号的并发查询共用一次请求，查询失败后的冷却时间也会保留。
    - 成功获取的快照保鲜 `5 分钟`（`USAGE_TTL_MS`）。
    - 拉取失败进入负缓存冷却（优先遵守接口返回的 `retry-after`，否则 `5 分钟`），同时保留上一次成功快照（`lastSnapshot`，附带 `stale: true`、`refreshFailed: true` 与 `retryAt`），避免界面闪烁为空或触发 429 重试风暴。
-   - 点击设置页账号旁的 **刷新** 按钮会发送 `force: true` 跳过未过期缓存，但**绝不**绕过生效中的失败冷却。打开用量胶囊则执行普通（非强制）读取。
+   - 点击设置页账号旁的**刷新**会发送 `force: true`，跳过仍有效的缓存并清除该账号的推理冷却。额度接口的限流等待时间仍然有效。
+   - 点击胶囊时，插件可通过 `force: true, resetPoolHealth: false` 跳过缓存，同时保留推理冷却。即使打开多个标签页，同一账号每 60 秒最多跳过一次有效缓存。缓存已过期或已失效时可以正常重新查询。定时轮询按普通方式读取额度。
    - `displaySnapshotFor` 仅在返回给 UI 的副本上附加 `fetchedAt`、`staleAt`、`stale`、`refreshFailed` 与 `retryAt`，不改变模型池调度评分。
 2. **客户端连接级内存缓存（`src/client/usage-cache.ts`）**：
-   - 同一连接下打开的设置页与状态栏用量胶囊通过仅存内存的 `WeakMap` 共享成功的 `usage` 响应（不落盘、不写 `localStorage`），窗口获焦时只重读该内存缓存，不额外发上游请求。
+   - 同一连接下的设置页和胶囊通过 `WeakMap` 共享额度数据，数据只保存在内存中。窗口重新获焦时只读缓存。切换会话或重新挂载胶囊时，同一连接仍共享 60 秒的刷新间隔。
+   - 设置页成功刷新某个账号后，胶囊会自动清除该账号的警告，无需再次请求。其他账号的警告会保留到相应账号恢复。账号列表查询失败的警告要等列表查询成功后才会消失。
    - 当 `status` 显示某账号已退出登录时，`retainUsageAccounts` 会立即从客户端缓存中移除该账号。
    - 若旧版后端未提供 `fetchedAt`，前端会记录本地收到响应的时间 `receivedAt` 并明确区分展示——收到时间绝不会伪装成上游额度刷新时间。

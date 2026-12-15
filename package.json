@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-subscriptions",
-  "version": "0.10.1",
+  "version": "0.11.1",
   "description": "Use ChatGPT (Codex), Claude, Grok (X Premium), GitHub Copilot, Google AI Ultra, Kimi Code, GLM Coding Plan, Qwen 千问AI平台, and Meta Muse Code subscriptions as DeepSeek Harness LLM providers, with browser login where supported",
   "license": "MIT",
   "repository": {
@@ -91,6 +91,7 @@
     "@deepseek-ai/dsh-client-ui-session": "0.3.0-rc.1",
     "@deepseek-ai/dsh-client-ui-settings": "0.3.0-rc.1",
     "@deepseek-ai/dsh-client-ui-slots": "0.3.0-rc.1",
+    "@deepseek-ai/dsh-error": "0.3.0-rc.1",
     "@deepseek-ai/dsh-home-paths": "0.3.0-rc.1",
     "@deepseek-ai/dsh-llm": "0.3.0-rc.1",
     "@deepseek-ai/dsh-scope": "0.3.0-rc.1",
@@ -108,6 +109,7 @@
     "@types/semver": "^7.8.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "rolldown": "1.0.0-beta.45",
     "semver": "^7.8.5",
     "tsdown": "^0.15.0",
     "typescript": "^5.8.0"

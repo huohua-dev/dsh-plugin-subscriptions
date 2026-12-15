@@ -8,6 +8,7 @@
 - **导入 Claude 令牌**——把 `claude setup-token`（`sk-ant-oat01-…`）令牌作为不可刷新的 Claude 账号导入。
 - **账号级代理与「测试拉取模型」**——见[账号与模型管理](./account-management.zh.md#逐个账号验证代理)。
 - **账号池不消耗 Codex credits**——适用窗口已耗尽的账号无论 credits 余额多少都会被跳过（上游会把有 credits 的 Codex 账号留作最后兜底）；额度徽标会如实提示，余额为 0 时不显示。
+- **瞬时失败不进入冷却**——没有 Codex 过载提示的 `SERVER`、`TIMEOUT`、`TRANSPORT` 错误和空响应只在当次请求内切换账号，不留冷却记录。因此上游的「记住失败账号（冷却）」开关（`pool.cooldown`，`0.11.0`）在本 fork 中只管限流、额度、凭证和套餐可用性这几类冷却。账号池耗尽时，等待即可恢复的成员优先于其他账号的凭证失败上报；额度耗尽即使在单账号池里也保留「已停止」提示。
 - **限流等待需手动开启**——`rateLimit.wait` 默认 `false`；`QUOTA` 失败永不自动重试。
 - **预构建 `dist` 分支**——用 `dsh plugin --profile web add github:huohua-dev/dsh-plugin-subscriptions#dist` 安装；[`dist.yml`](../.github/workflows/dist.yml) 在每次推送 `main` 时重建（树里带 `lib/` 和不含生命周期脚本的 `package.json`，pnpm 无需构建或授权）。
 

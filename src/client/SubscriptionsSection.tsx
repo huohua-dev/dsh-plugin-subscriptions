@@ -21,7 +21,14 @@ import type { ProviderId } from '../auth/store.js'
 import type { TrackedProvider } from '../usage/constants.js'
 import type { GoogleOAuthView } from '../auth/rpc.js'
 import { en } from './locales.js'
-import { resetActionBlock } from './reset-action.js'
+import {
+  resetActionBlock,
+  resetActionTarget,
+  resetConfirmationPercents,
+  resetConfirmationWarningKey,
+  resetConsumeMessageKey,
+} from './reset-action.js'
+import type { ResetConfirmationDetails } from './reset-action.js'
 import { ProviderAccountManager } from './ProviderAccountManager.js'
 import { ProviderActionIcon } from './ProviderActionIcon.js'
 import { ProviderRefreshButton } from './ProviderRefreshButton.js'
@@ -29,12 +36,13 @@ import { SettingHelp } from './SettingHelp.js'
 import { SubscriptionTabs } from './SubscriptionTabs.js'
 import { providerSettingsCss } from './provider-settings-styles.js'
 import { UsageBadgeDisplaySetting } from './UsageBadgeDisplaySetting.js'
+import { PoolCooldownSetting } from './PoolCooldownSetting.js'
 import type { SubscriptionsKey } from './locales.js'
 import type { UsageWindow } from '../providers/common.js'
 import { usageWindowLabel } from './usage-format.js'
 export type { UsageWindow } from '../providers/common.js'
 
-import { callSubscriptionsAuth, SubscriptionsAuthError } from './subscriptions-rpc.js'
+import { callSubscriptionsAuth, messageOf, SubscriptionsAuthError } from './subscriptions-rpc.js'
 export { callSubscriptionsAuth } from './subscriptions-rpc.js'
 
 /** Poll cadence while a provider login attempt is busy. */
@@ -91,6 +99,8 @@ const CLIENT_VERSION_SOURCES: Record<ClientVersionSource, SubscriptionsKey> = {
 /** `status` endpoint value: the node half owns this shape. */
 interface StatusResponse {
   providers: Partial<Record<SubscriptionProvider, ProviderStatus>>
+  /** Effective pool-cooldown switch; absent on a headless/older node half. */
+  poolCooldown?: boolean
 }
 
 /** Purchased Codex credit balance. Not a usage-limit reset card. */
@@ -219,11 +229,6 @@ export function sortedSubscriptionProviders(statuses: Partial<Record<Subscriptio
     return order || (statuses[a.id]?.displayName || a.name).localeCompare(statuses[b.id]?.displayName || b.name)
       || a.id.localeCompare(b.id)
   })
-}
-
-/** Human text of an action failure, SubscriptionsAuthError or not. */
-function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 /** Copy a keyed map without the entries whose key is not in `live`. */
@@ -520,10 +525,14 @@ export function usageBarColor(usedPercent: number): string {
   return 'var(--dsw-alias-state-success-primary)'
 }
 
+function proxySummary({ enabled, url, error }: ProxyConfigView): NonNullable<SettingsPreview['proxy']> {
+  return { enabled, url, ...(error === undefined ? {} : { error }) }
+}
+
 /** One-line status text of the proxy config card. */
 function proxyStatusText(
   t: SubscriptionsSectionInjected['t'],
-  proxy: ProxyConfigView | undefined,
+  proxy: SettingsPreview['proxy'],
   loadError: string | undefined,
 ): string {
   if (loadError !== undefined) return t('proxyLoadFailed', { message: loadError })
@@ -667,6 +676,17 @@ export function AccountAuthActions({ provider, account, busy, t, onQuotaLogin, o
   </>
 }
 
+interface SettingsPreview {
+  key: number
+  providers?: StatusResponse['providers']
+  proxy?: Pick<ProxyConfigView, 'enabled' | 'url' | 'error'>
+}
+
+// The last displayable response belongs to this connection, in browser memory only.
+const previews = new WeakMap<SubscriptionsSectionInjected['rpc'], SettingsPreview>()
+let nextPreviewKey = 0
+const pendingStatuses: Partial<StatusResponse['providers']> = {}
+
 /**
  * Whether a provider's login attempt has settled, i.e. nothing is waiting on
  * the authorization server any more — the poll loop has served its purpose
@@ -693,6 +713,17 @@ export function attemptSettled(status: ProviderStatus): boolean {
  * @returns the section body, or a notice while the RPC face is absent.
  */
 export function SubscriptionsSection(props: SubscriptionsSectionProps) {
+  if (!props.rpc) return <p style={styles.intro}>{(props.t ?? fallbackTranslate)('unavailable')}</p>
+  let preview = previews.get(props.rpc)
+  if (!preview) {
+    preview = { key: ++nextPreviewKey }
+    previews.set(props.rpc, preview)
+  }
+  return <ConnectedSettings key={preview.key} {...props} rpc={props.rpc} preview={preview} />
+}
+
+function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: SubscriptionsSectionInjected['rpc']; preview: SettingsPreview }) {
+  const { preview } = props
   const quotaMode = useQuotaDisplayMode()
   const quotaNow = useQuotaClock()
   const { rpc, hideUsageHint = false, embedded = false, close, openUsageDashboard } = props
@@ -706,7 +737,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
         openUsageDashboard()
         close?.()
       }
-  const [statuses, setStatuses] = useState<Partial<Record<SubscriptionProvider, ProviderStatus>>>({})
+  const [statuses, setStatuses] = useState(pendingStatuses)
   // Undefined until a status snapshot arrives or the user chooses a tab.
   const [selectedProvider, setSelectedProvider] = useState<SubscriptionProvider>()
   const tabIdPrefix = useId()
@@ -719,7 +750,11 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
     if (previous.element.isConnected) previous.element.focus()
     else tabRefs.current[previous.provider]?.focus()
   }, [statuses])
-  const sortedProviders = sortedSubscriptionProviders(statuses)
+  const statusPending = statuses === pendingStatuses
+  const previousStatuses = statusPending ? preview.providers : undefined
+  const showingPreview = previousStatuses !== undefined
+  const displayedStatuses = previousStatuses ?? statuses
+  const sortedProviders = sortedSubscriptionProviders(displayedStatuses)
   const activeProvider = selectedProvider ?? sortedProviders[0].id
   const [errors, setErrors] = useState<Partial<Record<SubscriptionProvider, string>>>({})
   const [manualDrafts, setManualDrafts] = useState<Record<SubscriptionProvider, string>>({
@@ -753,7 +788,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
   const [usages, setUsages] = useState<Record<string, ProviderUsage>>({})
   const [usageErrors, setUsageErrors] = useState<Record<string, string>>({})
   const [usageLoading, setUsageLoading] = useState<Record<string, boolean>>({})
-  const [resetConfirmation, setResetConfirmation] = useState<{ account: string; ticket: string; expiresAt: number; creditExpiresAt?: number; weeklyUsedPercent: number }>()
+  const [resetConfirmation, setResetConfirmation] = useState<ResetConfirmationDetails & { account: string; ticket: string; expiresAt: number; creditExpiresAt?: number }>()
   const [resetBusy, setResetBusy] = useState(false)
   const [resetAcknowledged, setResetAcknowledged] = useState(false)
   const [resetMessage, setResetMessage] = useState('')
@@ -785,6 +820,25 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
   const [proxyTesting, setProxyTesting] = useState(false)
   const [proxyMessage, setProxyMessage] = useState<{ tone: 'success' | 'error'; text: string } | undefined>(undefined)
   const [proxyTestResult, setProxyTestResult] = useState<ProxyTestResult | undefined>(undefined)
+  const [poolCooldown, setPoolCooldown] = useState<boolean>()
+  // A status poll started before a successful save may return the previous setting.
+  const cooldownRevision = useRef(0)
+  const [poolCooldownBusy, setPoolCooldownBusy] = useState(false)
+  const [poolCooldownFailed, setPoolCooldownFailed] = useState(false)
+  const togglePoolCooldown = useCallback(async (enabled: boolean): Promise<void> => {
+    if (rpc === undefined) return
+    setPoolCooldownBusy(true)
+    setPoolCooldownFailed(false)
+    try {
+      const result = await callSubscriptionsAuth<{ cooldown: boolean }>(rpc, 'setPoolCooldown', { enabled })
+      cooldownRevision.current++
+      setPoolCooldown(result.cooldown)
+    } catch {
+      setPoolCooldownFailed(true)
+    } finally {
+      setPoolCooldownBusy(false)
+    }
+  }, [rpc])
   const setProviderError = useCallback((provider: SubscriptionProvider, message: string | undefined): void => {
     if (!mountedRef.current) return
     setErrors((prev) => {
@@ -816,6 +870,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
   /** Refetch every provider's status; stop a provider's poller once its attempt settles. */
   const refresh = useCallback(async (): Promise<void> => {
     if (rpc === undefined) return
+    const revision = cooldownRevision.current
     let response: StatusResponse
     try {
       response = await callSubscriptionsAuth<StatusResponse>(rpc, 'status', {})
@@ -824,6 +879,8 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
       // the action paths report their own errors. But staying silent turns a
       // persistent failure into an endless "Checking…" — show it instead.
       const message = error instanceof Error ? error.message : String(error)
+      if (!mountedRef.current) return
+      delete preview.providers
       for (const { id } of PROVIDERS) setProviderError(id, message)
       return
     }
@@ -831,7 +888,9 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
     const focused = document.activeElement
     const provider = focused instanceof HTMLElement ? focused.closest<HTMLElement>('[data-subscription-provider]')?.dataset.subscriptionProvider as SubscriptionProvider | undefined : undefined
     focusToRestore.current = focused instanceof HTMLElement && provider ? { element: focused, provider } : null
+    preview.providers = response.providers
     setStatuses(response.providers)
+    if (revision === cooldownRevision.current) setPoolCooldown(response.poolCooldown)
     setSelectedProvider(current => current ?? sortedSubscriptionProviders(response.providers)[0].id)
     // The poll recovered: drop any error line a previous failed poll left.
     for (const { id } of PROVIDERS) setProviderError(id, undefined)
@@ -850,7 +909,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
         })
       }
     }
-  }, [rpc, stopPolling, setProviderError])
+  }, [rpc, preview, stopPolling, setProviderError])
 
   const startPolling = useCallback((provider: SubscriptionProvider): void => {
     if (pollersRef.current.has(provider)) return
@@ -945,8 +1004,8 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
     setResetBusy(true)
     setResetConfirmation(undefined)
     try {
-      await callSubscriptionsAuth(rpc, 'consumeReset', { account, ticket })
-      setResetMessage(t('resetUseSuccess'))
+      const result = await callSubscriptionsAuth<{ ok?: boolean; outcome?: 'reset' | 'nothing_to_reset' }>(rpc, 'consumeReset', { account, ticket })
+      setResetMessage(t(resetConsumeMessageKey(result)))
     } catch (error) { setResetMessage(messageOf(error)) }
     finally {
       await loadUsage('codex', account, true)
@@ -1133,13 +1192,17 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
     let alive = true
     void callSubscriptionsAuth<ProxyConfigView>(rpc, 'proxyGet', {}).then((view) => {
       if (!alive) return
+      preview.proxy = proxySummary(view)
       setProxy(view)
       setProxyLoadError(undefined)
     }).catch((error) => {
-      if (alive) setProxyLoadError(messageOf(error))
+      if (alive) {
+        delete preview.proxy
+        setProxyLoadError(messageOf(error))
+      }
     })
     return () => { alive = false }
-  }, [rpc])
+  }, [rpc, preview])
 
   useEffect(() => {
     if (!proxyOpen) return
@@ -1175,6 +1238,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
         ...proxyClearPassword ? { password: null } : proxyPassword !== '' ? { password: proxyPassword } : {},
         bypass: proxyBypass.split(/[,\n]/).map(entry => entry.trim()).filter(entry => entry !== ''),
       })
+      preview.proxy = proxySummary(view)
       setProxy(view)
       setProxyLoadError(undefined)
       setProxyMessage({ tone: 'success', text: t('proxySaved') })
@@ -1184,7 +1248,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
     } finally {
       setProxySaving(false)
     }
-  }, [rpc, proxyEnabled, proxyUrl, proxyUsername, proxyPassword, proxyClearPassword, proxyBypass, t])
+  }, [rpc, preview, proxyEnabled, proxyUrl, proxyUsername, proxyPassword, proxyClearPassword, proxyBypass, t])
 
   const testProxy = useCallback(async (): Promise<void> => {
     if (rpc === undefined || proxyTesting) return
@@ -1207,19 +1271,17 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
     }
   }, [rpc, proxyTesting, proxyUrl, proxyUsername, proxyPassword])
 
-  if (rpc === undefined) {
-    return <p style={styles.intro}>{t('unavailable')}</p>
-  }
+  const displayedProxy = proxy ?? preview.proxy
 
   const providerPanels = sortedProviders.map(({ id, name }) => {
-        const status = statuses[id]
+        const status = displayedStatuses[id]
         const busy = status?.busy === true
         const deviceCode = pendingDeviceCode(status, deviceCodes[id])
         const accounts = status?.accounts ?? []
         return (
           <div key={id} role="tabpanel" data-subscription-provider={id} id={`${tabIdPrefix}-panel-${id}`}
             aria-labelledby={`${tabIdPrefix}-tab-${id}`} hidden={activeProvider !== id} tabIndex={0}>
-          <div className="dsh-subscription-settings-card" style={styles.card}>
+          <fieldset disabled={statusPending} aria-busy={statusPending && errors[id] === undefined} className="dsh-subscription-settings-card" style={{ ...styles.card, minWidth: 0, margin: 0 }}>
             <div className="dsh-subscription-provider-header">
               <div className="dsh-subscription-provider-identity">
                 <div style={{ ...styles.cardHeader, flexWrap: 'wrap' }}>
@@ -1228,7 +1290,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
                   {status?.displayName && <small style={styles.statusLine}>{name}</small>}
                   <ClientVersionTag clientVersion={status?.clientVersion} t={t} />
                 </div>
-                <p style={styles.statusLine}>{statusText(t, status)}</p>
+                <p style={styles.statusLine}>{statusText(t, status)}{showingPreview && ` · ${t('checking')}`}</p>
               </div>
               <div className="dsh-subscription-provider-actions">
                   {!busy && id !== 'qwen' && accounts.length === 0 && (
@@ -1328,15 +1390,16 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
             )}
             {accounts.map((account) => {
               const usageKey = `${id}:${account.key}`
-              const usage = usages[usageKey]
+              const usage = usages[usageKey] ?? (showingPreview ? readUsageCache(rpc, usageKey) : undefined)
               const shownWindows = usage?.windows ?? []
               const usageError = usageErrors[usageKey]
               const display = account.account ?? account.key
+              const now = Date.now()
               const sortedCredits = [...(usage?.resetCredits ?? [])].sort((a, b) => (a.expiresAt ?? Infinity) - (b.expiresAt ?? Infinity))
               const balance = creditBalanceText(usage?.credits, t)
               const resetCount = sortedCredits.length === 1 ? t('resetCreditAvailable') : t('resetCreditsAvailable', { count: sortedCredits.length })
-              const nextReset = sortedCredits.find(c => c.expiresAt === undefined || c.expiresAt > Date.now())
-              const resetBlock = usage ? resetActionBlock(usage) : 'resetUseRefresh'
+              const nextReset = resetActionTarget(sortedCredits, now)
+              const resetBlock = usage ? resetActionBlock(usage, now) : 'resetUseRefresh'
               const resetDisabled = resetBusy || resetBlock !== undefined
               const showUsage = usage !== undefined || usageError !== undefined || usageLoading[usageKey] === true
               return (
@@ -1431,7 +1494,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
                               </summary>
                               <div className="subscriptions-reset-list">
                                 {sortedCredits.map((credit, index) => (
-                                  <div key={credit.id ?? index} className="subscriptions-reset-row">
+                                  <div key={credit.id?.trim() ? credit.id : index} className="subscriptions-reset-row">
                                     <span>{credit.expiresAt === undefined ? t('resetCreditExpiryUnknown') : t('resetCreditExpires', { date: new Date(credit.expiresAt).toLocaleString() })}</span>
                                     {id === 'codex' && credit === nextReset && (
                                       <button type="button" aria-disabled={resetDisabled}
@@ -1495,7 +1558,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
                 {manualErrors[id] !== undefined && <p role="alert" style={styles.errorLine}>{manualErrors[id]}</p>}
               </details>
             )}
-          </div>
+          </fieldset>
           </div>
         )
       })
@@ -1508,7 +1571,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
       <div style={styles.cardHeader}>
         <span style={{
           ...styles.dot,
-          background: proxy?.enabled === true
+          background: displayedProxy?.enabled === true
             ? 'var(--dsw-alias-state-success-primary)'
             : 'var(--dsw-alias-label-dimmed)',
         }} />
@@ -1516,20 +1579,26 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
         <button
           type="button"
           style={{ marginLeft: 'auto', flexShrink: 0 }}
+          disabled={proxy === undefined}
           onClick={openProxyDialog}
         >
           {t('proxyConfigure')}
         </button>
       </div>
-      <p style={styles.statusLine}>{proxyStatusText(t, proxy, proxyLoadError)}</p>
+      <p style={styles.statusLine}>{proxyStatusText(t, displayedProxy, proxyLoadError)}</p>
     </div>
+  )
+
+  const cooldownSetting = poolCooldown === undefined ? null : (
+    <PoolCooldownSetting t={t} enabled={poolCooldown} busy={poolCooldownBusy || rpc === undefined}
+      failed={poolCooldownFailed} onChange={togglePoolCooldown} />
   )
 
   const providerTabsNode = (
     <SubscriptionTabs prefix={tabIdPrefix} label={t('providerTabs')} active={activeProvider}
       scrollLeftLabel={t('scrollProvidersLeft')} scrollRightLabel={t('scrollProvidersRight')}
       onSelect={setSelectedProvider} tabRefs={tabRefs} tabs={sortedProviders.map(({ id, name }) => {
-        const status = statuses[id]
+        const status = displayedStatuses[id]
         const displayName = status?.displayName || name
         return { key: id, id, label: displayName, provider: id,
           ariaLabel: displayName + ' — ' + statusText(t, status),
@@ -1556,6 +1625,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
             </div>
             <aside className="dsh-subscriptions-embedded-aside">
               <UsageBadgeDisplaySetting t={t} onOpenUsageDashboard={openDashboard} />
+              {cooldownSetting}
               {proxyCardNode}
             </aside>
           </div>
@@ -1568,6 +1638,7 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
           </div>
           <div style={styles.separator} />
           <UsageBadgeDisplaySetting t={t} onOpenUsageDashboard={openDashboard} />
+          {cooldownSetting}
           {proxyCardNode}
         </>
       )}
@@ -1582,13 +1653,15 @@ export function SubscriptionsSection(props: SubscriptionsSectionProps) {
         {resetConfirmation && <>
           <h3 id="subscriptions-reset-title" style={{ ...styles.modalTitle, margin: 0 }}>{t('resetUseConfirmTitle')}</h3>
           <p style={{ ...styles.statusLine, overflowWrap: 'anywhere' }}>{statuses.codex?.accounts.find(a => a.key === resetConfirmation.account)?.account ?? resetConfirmation.account}</p>
-          <div style={{ ...styles.usageMeta, gap: 12 }}>
-            <span>{t('usageWeekly')}</span><strong>{Math.round(resetConfirmation.weeklyUsedPercent)}%</strong>
-          </div>
+          {resetConfirmationPercents(resetConfirmation).map(row => (
+            <div key={row.labelKey} style={{ ...styles.usageMeta, gap: 12 }}>
+              <span>{t(row.labelKey)}</span><strong>{quotaText(row.usedPercent, 'used', t)}</strong>
+            </div>
+          ))}
           <div style={styles.usageMeta}>
             <span>{resetConfirmation.creditExpiresAt === undefined ? t('resetCreditExpiryUnknown') : t('resetCreditExpires', { date: new Date(resetConfirmation.creditExpiresAt).toLocaleString() })}</span>
           </div>
-          <p style={{ ...styles.statusLine, margin: '4px 0' }}>{t('resetUseWarning')}</p>
+          <p style={{ ...styles.statusLine, margin: '4px 0' }}>{t(resetConfirmationWarningKey(resetConfirmation))}</p>
           <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12 }}>
             <input type="checkbox" checked={resetAcknowledged} onChange={e => setResetAcknowledged(e.target.checked)} />
             {t('resetUseAcknowledge')}

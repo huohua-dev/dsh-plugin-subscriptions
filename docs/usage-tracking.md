@@ -39,7 +39,7 @@ Damaged files or malformed JSONL lines are skipped and surfaced in `errors[]` ra
   2. `length`: provider reports exact window duration (`codex` via `limit_window_seconds`).
   3. `nominal`: fixed nominal length (`5h` or `7d`; used by `claude` and fallback cases; monthly windows have no fixed nominal length).
   4. `previous-reset`: chained directly from the prior window's `resetsAt`.
-  5. `redemption`: exact timestamp of a confirmed in-plugin Codex reset-card redemption (splits `5h` and `weekly` windows).
+  5. `redemption` records the exact time of a confirmed Codex reset in the plugin. The tracker splits only the plan's covered account-wide windows that showed usage in the final check. An allowance with 100% remaining keeps its original schedule.
   6. `first-usage` / `observed`: Window 0 or fallback start when no rule yields a start time (for example, after an externally triggered early reset).
 - **Early-reset detection vs jitter**: an observed reset within `60s` (`RESET_MATCH_TOLERANCE_MS`) of an open window's `resetsAt` is treated as the same window (absorbing fetch-latency jitter on relative `reset_after_seconds` fields). A shift larger than `60s` marks the prior window `ended-early` (`endReason: 'detected'`) and opens a new window.
 
@@ -74,11 +74,13 @@ Qwen sends the inference key for model requests and uses the console session lin
 Live quota snapshots served to **Settings → Subscriptions** and the composer **subscription usage badge** follow two cache layers:
 
 1. **Server-side cache (`PoolUsageTracker`, `src/providers/pool-usage.ts`)**:
+   - Always active for usage reads even when `pool.enabled` is `false` (account pooling/routing stays disabled while TTL, in-flight dedupe, and negative caching remain shared).
    - Successful snapshots stay fresh for `5 minutes` (`USAGE_TTL_MS`).
    - Failed lookups enter a negative-cache cooldown (honoring the endpoint's `retry-after`, else `5 minutes`) and preserve the last successful snapshot (`lastSnapshot`, marked `stale: true`, `refreshFailed: true`, with `retryAt`) so the UI degrades gracefully instead of flickering blank or causing a 429 retry storm.
-   - Clicking an account's **Refresh** button in Settings sends `force: true` to bypass a fresh cached snapshot, but **never** bypasses an active failure cooldown. Opening the usage badge reads normally (non-forced).
+   - The **Refresh** button in Settings sends `force: true` for the selected account. It bypasses a fresh snapshot and clears that account's inference cooldowns. It still respects the usage endpoint's retry delay.
+   - Clicking the pill can bypass a fresh snapshot once every 60 seconds per account across tabs. The badge sends `force: true, resetPoolHealth: false` to preserve inference cooldowns. The interval does not delay a lookup after a snapshot expires or is invalidated. Periodic polls use ordinary reads.
    - `displaySnapshotFor` attaches `fetchedAt`, `staleAt`, `stale`, `refreshFailed`, and `retryAt` on a copy for UI display without altering routing scores.
 2. **Client-side connection-local cache (`src/client/usage-cache.ts`)**:
-   - Open Settings pages and the status-bar usage badge share successful `usage` responses in a connection-scoped, memory-only `WeakMap` (nothing persisted to disk/localStorage) and reread that memory on window focus without issuing extra upstream requests.
+   - Badges on the same connection share the 60-second interval across sessions and remounts. Open Settings pages and the status-bar usage badge share successful `usage` responses in a connection-scoped, memory-only `WeakMap` (nothing persisted to disk/localStorage) and reread that memory on window focus without issuing extra upstream requests. Cache-only updates from another view also reconcile per-account badge refresh errors while preserving unrelated account failures and status errors.
    - When `status` reports that an account has logged out, `retainUsageAccounts` prunes its entry from the client cache immediately.
    - If an older backend omits `fetchedAt`, the UI records a local `receivedAt` receipt timestamp and labels it distinctly — receipt time never masquerades as an upstream quota refresh time.

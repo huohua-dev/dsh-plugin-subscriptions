@@ -14,6 +14,7 @@ import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { PROVIDER_IDS, type ProviderId } from './store.js'
 import type { ProviderUsage } from '../providers/common.js'
+import type { ResetConsumeOutcome } from '../providers/reset-redemption.js'
 import type { GoogleAiUltraCredentials } from '../providers/google-ai-ultra-oauth.js'
 import type { ProxyConfigView, ProxyDraft, ProxyInput, ProxyTestResult } from '../http.js'
 import type { CliVersion } from '../providers/npm-cli-version.js'
@@ -53,10 +54,24 @@ export const SUBSCRIPTIONS_AUTH_ENDPOINTS = [
   'status', 'login', 'saveKey', 'manual', 'importToken', 'cancel', 'logout', 'setDefault', 'usage',
   'image', 'video', 'prepareReset', 'consumeReset',
   'speed', 'setSpeed',
+  'setPoolCooldown',
   'proxyGet', 'proxySet', 'proxyTest', 'accountModelsTest',
   'modelDefaults', 'setModelDefault',
   'usageDashboard', 'accountUsage', 'clearUsageHistory',
 ] as const
+
+/**
+ * The Settings page's pool-cooldown switch: the effective value and the write
+ * path behind it. The plugin owns persistence, so a profile that only edits
+ * YAML keeps working; headless compositions get no controller and the
+ * endpoint is simply not answered.
+ */
+export interface PoolCooldownController {
+  /** Whether failures are currently remembered and skipped. */
+  get(): boolean
+  /** Persist the choice and apply it to the live pools. */
+  set(enabled: boolean): Promise<void>
+}
 
 /** Media types the attachment store accepts (ImageMediaType). */
 const IMAGE_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
@@ -234,7 +249,7 @@ export interface ModelDefaultsController {
 /** Provider-agnostic auth operations the RPC handler delegates to. */
 export interface AuthController {
   prepareReset?(account: string, signal: AbortSignal): Promise<unknown>
-  consumeReset?(account: string, ticket: string, signal: AbortSignal): Promise<void>
+  consumeReset?(account: string, ticket: string, signal: AbortSignal): Promise<ResetConsumeOutcome>
   /** Current status of one provider. */
   status(provider: ProviderId): Promise<ProviderStatus>
   /**
@@ -279,10 +294,12 @@ export interface AuthController {
    * @param signal - caller cancellation from the RPC transport.
    * @param force - bypass a fresh cached snapshot for an honest re-check
    *   (the manual Refresh button); a live failure cooldown still applies.
+   * @param resetPoolHealth - clear inference cooldowns on force (defaults to
+   *   true for existing Settings callers); quota-only badge refreshes pass false.
    * @returns `{ supported: false }` when the provider has no usage endpoint.
    * @throws when logged out or the usage lookup fails.
    */
-  usage(provider: ProviderId, account: string, signal: AbortSignal, force?: boolean): Promise<ProviderUsage>
+  usage(provider: ProviderId, account: string, signal: AbortSignal, force?: boolean, resetPoolHealth?: boolean): Promise<ProviderUsage>
   /**
    * Read one image attachment's bytes for inline display.
    * @param ref - the full durable reference (`readImage` verifies against it).
@@ -594,6 +611,14 @@ function readForce(payload: unknown): boolean {
   return force
 }
 
+/** Optional opt-out of the legacy forced-refresh inference health reset. */
+function readResetPoolHealth(payload: unknown): boolean {
+  const value = (payload as Record<string, unknown>).resetPoolHealth
+  if (value === undefined) return true
+  if (typeof value !== 'boolean') throw new BadRequest('payload.resetPoolHealth must be a boolean when present')
+  return value
+}
+
 /** Validate the session id both speed endpoints carry. */
 function readSessionId(payload: unknown): string {
   if (typeof payload !== 'object' || payload === null) throw new BadRequest('payload must be an object')
@@ -703,6 +728,7 @@ async function dispatch(
   signal: AbortSignal,
   providerSettings?: ProviderSettingsController,
   usageHistory?: UsageHistoryController,
+  poolCooldown?: PoolCooldownController,
 ): Promise<RpcResult<unknown>> {
   switch (endpoint) {
     case 'usageDashboard': {
@@ -762,7 +788,14 @@ async function dispatch(
         return [provider, { ...status, ...(displayName ? { displayName } : {}),
           ...(visibleModels === undefined ? {} : { visibleModels }),
           ...(provider === 'google-ai-ultra' ? providerSettings?.googleOAuth?.() : {}) }]
-      })) })
+      })), ...(poolCooldown === undefined ? {} : { poolCooldown: poolCooldown.get() }) })
+    }
+    case 'setPoolCooldown': {
+      if (poolCooldown === undefined) throw new BadRequest('pool cooldown is unavailable')
+      const enabled = (payload as { enabled?: unknown } | undefined)?.enabled
+      if (typeof enabled !== 'boolean') throw new BadRequest('enabled must be a boolean')
+      await poolCooldown.set(enabled)
+      return ok({ ok: true, cooldown: enabled })
     }
     case 'login': {
       const provider = readProvider(payload)
@@ -800,15 +833,16 @@ async function dispatch(
     }
     case 'usage': {
       const provider = readProvider(payload)
-      return ok(await controller.usage(provider, readString(payload, 'account'), signal, readForce(payload)))
+      return ok(await controller.usage(provider, readString(payload, 'account'), signal, readForce(payload), readResetPoolHealth(payload)))
     }
     case 'prepareReset':
       if (!controller.prepareReset) throw new BadRequest('Reset redemption unavailable')
       return ok(await controller.prepareReset(readString(payload, 'account'), signal))
-    case 'consumeReset':
+    case 'consumeReset': {
       if (!controller.consumeReset) throw new BadRequest('Reset redemption unavailable')
-      await controller.consumeReset(readString(payload, 'account'), readString(payload, 'ticket'), signal)
-      return ok({ ok: true })
+      const outcome = await controller.consumeReset(readString(payload, 'account'), readString(payload, 'ticket'), signal)
+      return ok({ ok: true, outcome })
+    }
     case 'image':
       return ok(await controller.readImage(readImageRef(payload), signal))
     case 'video':
@@ -858,6 +892,7 @@ async function dispatch(
  * @param proxy - optional proxy-config controller backing `proxyGet`/`proxySet`/`proxyTest`.
  * @param modelDefaults - optional per-model default-effort state backing `modelDefaults`/`setModelDefault`.
  * @param usageHistory - optional usage reader backing `accountUsage`/`clearUsageHistory`.
+ * @param poolCooldown - optional pool-cooldown switch backing `setPoolCooldown`.
  */
 export function registerAuthRpc(
   ctx: Context,
@@ -867,6 +902,7 @@ export function registerAuthRpc(
   modelDefaults: ModelDefaultsController | undefined = undefined,
   providerSettings: ProviderSettingsController | undefined = undefined,
   usageHistory: UsageHistoryController | undefined = undefined,
+  poolCooldown: PoolCooldownController | undefined = undefined,
 ): void {
   // `connection` is not in this plugin's inject list (headless compositions
   // lack it), so its startup order is unconstrained: defer registration until
@@ -884,7 +920,7 @@ export function registerAuthRpc(
     const connection = ctx.get('connection') as HostConnectionHandle
     const handler: SubscriptionsRpcHandler = async (endpoint, payload, signal) => {
       try {
-        return await dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, usageHistory)
+        return await dispatch(controller, speed, proxy, modelDefaults, endpoint, payload, signal, providerSettings, usageHistory, poolCooldown)
       } catch (error) {
         return failure(error)
       }

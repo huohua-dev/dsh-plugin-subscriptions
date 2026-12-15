@@ -11,6 +11,7 @@ import type { RpcResult } from '../compat.js';
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
 import { type ProviderId } from './store.js';
 import type { ProviderUsage } from '../providers/common.js';
+import type { ResetConsumeOutcome } from '../providers/reset-redemption.js';
 import type { GoogleAiUltraCredentials } from '../providers/google-ai-ultra-oauth.js';
 import type { ProxyConfigView, ProxyDraft, ProxyInput, ProxyTestResult } from '../http.js';
 import type { CliVersion } from '../providers/npm-cli-version.js';
@@ -27,7 +28,19 @@ export declare const SUBSCRIPTIONS_AUTH_PREFIX = "subscriptions-auth.";
  * Every endpoint {@link dispatch} answers; each gets one exact Fetch route.
  * Kept in one place so the route table and the switch cannot drift apart.
  */
-export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setGoogleOAuth", "status", "login", "saveKey", "manual", "importToken", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "proxyGet", "proxySet", "proxyTest", "accountModelsTest", "modelDefaults", "setModelDefault", "usageDashboard", "accountUsage", "clearUsageHistory"];
+export declare const SUBSCRIPTIONS_AUTH_ENDPOINTS: readonly ["providerSettings", "setProviderSettings", "setGoogleOAuth", "status", "login", "saveKey", "manual", "importToken", "cancel", "logout", "setDefault", "usage", "image", "video", "prepareReset", "consumeReset", "speed", "setSpeed", "setPoolCooldown", "proxyGet", "proxySet", "proxyTest", "accountModelsTest", "modelDefaults", "setModelDefault", "usageDashboard", "accountUsage", "clearUsageHistory"];
+/**
+ * The Settings page's pool-cooldown switch: the effective value and the write
+ * path behind it. The plugin owns persistence, so a profile that only edits
+ * YAML keeps working; headless compositions get no controller and the
+ * endpoint is simply not answered.
+ */
+export interface PoolCooldownController {
+    /** Whether failures are currently remembered and skipped. */
+    get(): boolean;
+    /** Persist the choice and apply it to the live pools. */
+    set(enabled: boolean): Promise<void>;
+}
 /** Decoded image bytes returned by the `image` endpoint. */
 export interface ImageBytesResult {
     mediaType: string;
@@ -200,7 +213,7 @@ export interface ModelDefaultsController {
 /** Provider-agnostic auth operations the RPC handler delegates to. */
 export interface AuthController {
     prepareReset?(account: string, signal: AbortSignal): Promise<unknown>;
-    consumeReset?(account: string, ticket: string, signal: AbortSignal): Promise<void>;
+    consumeReset?(account: string, ticket: string, signal: AbortSignal): Promise<ResetConsumeOutcome>;
     /** Current status of one provider. */
     status(provider: ProviderId): Promise<ProviderStatus>;
     /**
@@ -250,10 +263,12 @@ export interface AuthController {
      * @param signal - caller cancellation from the RPC transport.
      * @param force - bypass a fresh cached snapshot for an honest re-check
      *   (the manual Refresh button); a live failure cooldown still applies.
+     * @param resetPoolHealth - clear inference cooldowns on force (defaults to
+     *   true for existing Settings callers); quota-only badge refreshes pass false.
      * @returns `{ supported: false }` when the provider has no usage endpoint.
      * @throws when logged out or the usage lookup fails.
      */
-    usage(provider: ProviderId, account: string, signal: AbortSignal, force?: boolean): Promise<ProviderUsage>;
+    usage(provider: ProviderId, account: string, signal: AbortSignal, force?: boolean, resetPoolHealth?: boolean): Promise<ProviderUsage>;
     /**
      * Read one image attachment's bytes for inline display.
      * @param ref - the full durable reference (`readImage` verifies against it).
@@ -286,5 +301,6 @@ export declare class Unsupported extends Error {
  * @param proxy - optional proxy-config controller backing `proxyGet`/`proxySet`/`proxyTest`.
  * @param modelDefaults - optional per-model default-effort state backing `modelDefaults`/`setModelDefault`.
  * @param usageHistory - optional usage reader backing `accountUsage`/`clearUsageHistory`.
+ * @param poolCooldown - optional pool-cooldown switch backing `setPoolCooldown`.
  */
-export declare function registerAuthRpc(ctx: Context, controller: AuthController, speed: SpeedController, proxy?: ProxyConfigController | undefined, modelDefaults?: ModelDefaultsController | undefined, providerSettings?: ProviderSettingsController | undefined, usageHistory?: UsageHistoryController | undefined): void;
+export declare function registerAuthRpc(ctx: Context, controller: AuthController, speed: SpeedController, proxy?: ProxyConfigController | undefined, modelDefaults?: ModelDefaultsController | undefined, providerSettings?: ProviderSettingsController | undefined, usageHistory?: UsageHistoryController | undefined, poolCooldown?: PoolCooldownController | undefined): void;

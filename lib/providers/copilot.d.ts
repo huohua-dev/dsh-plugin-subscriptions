@@ -19,6 +19,7 @@ import type { DeviceFlowSpec } from '../auth/device-flow.js';
 import type { CopilotSession } from '../auth/store.js';
 import type { PoolAdapter } from './pool.js';
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment';
+import type { HostPathMapper, ImageRequestLimit } from '../translate/resolved.js';
 import type { ReasoningReplayItem, ResponsesRequestInput, ResponsesStreamEvent } from '../translate/responses.js';
 import { AccountTokenManager } from './accounts.js';
 import type { CatalogPersistence, DiscoveredModel, FetchFn, ModelEntry } from './common.js';
@@ -248,6 +249,15 @@ export declare class CopilotResponsesItemNormalizer {
      */
     push(event: ResponsesStreamEvent): ResponsesStreamEvent;
 }
+/**
+ * Outgoing per-image cap for Copilot requests. GitHub documents a default
+ * `capabilities.limits.vision.max_prompt_image_size` of 3 MiB (3,145,728 bytes)
+ * per image, and the `/chat/completions` gateway enforces an undocumented ~5 MiB
+ * total HTTP request body cap. Re-encoding heavy lossless screenshots (over
+ * 1 MB) and capping the long edge at 2000px keeps far more screenshots within
+ * the gateway body limit before older ones need to be offloaded.
+ */
+export declare const COPILOT_IMAGE_LIMIT: ImageRequestLimit;
 /** Constructor dependencies for {@link CopilotAdapter}. */
 export interface CopilotAdapterOptions {
     models: readonly ModelEntry[];
@@ -263,6 +273,8 @@ export interface CopilotAdapterOptions {
     fetchFn?: FetchFn;
     /** Resolve the attachment service per request; absent means image requests fail loudly. */
     resolveAttachments?: () => AttachmentStore | undefined;
+    /** Resolve the execution filesystem's host-path mapper so offloaded image text names a read-only copy. */
+    resolveHostPathMapper?: () => HostPathMapper | undefined;
     /** Durable catalog store seeding capability metadata across restarts. */
     catalogStore?: CatalogPersistence;
     onCatalogChanged?: () => void;

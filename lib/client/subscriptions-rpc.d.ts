@@ -2,6 +2,8 @@ import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client';
 /** Business error returned by a `subscriptions-auth` endpoint (error branch message). */
 export declare class SubscriptionsAuthError extends Error {
 }
+/** Readable message of a caught value: an Error's message, else its string form. */
+export declare function messageOf(error: unknown): string;
 /**
  * Call one `subscriptions-auth` endpoint and unwrap the business result.
  * Shared by the settings section, the composer Speed toggle, the usage

@@ -84,7 +84,7 @@ export interface Config {
     googleAiUltra?: GoogleAiUltraConfig;
     /** Same-subscription account pools (and optional extra tier models). */
     pool?: {
-        /** Enable account pooling (default true; needs ≥2 accounts of one provider). */
+        /** Enable account pooling, including single-account routes (default true). */
         enabled?: boolean;
         /** Member selection: plain priority failover, or quota-aware urgency scheduling. */
         strategy?: 'priority' | 'quota_aware' | 'quota_normalized';
@@ -94,6 +94,13 @@ export interface Config {
         autoAccounts?: boolean;
         /** @deprecated Use {@link autoAccounts}. */
         autoFamilies?: boolean;
+        /**
+         * Remember failed members and skip them on later requests (default true).
+         * Set false to leave retry/backoff entirely to the host LLM retry policy:
+         * failover inside one request still works, but a transient failure no
+         * longer parks the account, so a single-account setup can retry.
+         */
+        cooldown?: boolean;
         /** Explicit account lists for one catalog model (same provider); replaces the auto pool. */
         families?: Record<string, PoolMemberRef[]>;
         /** Extra picker entries with heterogeneous fallbacks, listed under the first member's provider. */

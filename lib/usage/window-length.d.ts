@@ -5,3 +5,5 @@ export declare const WINDOW_LENGTH_MS: {
     readonly monthlyMin: number;
     readonly monthlyMax: number;
 };
+/** Shared ±5% tolerance for provider classification, tracking and compact labels. */
+export declare function matchesWindow(value: number, expected: number): boolean;

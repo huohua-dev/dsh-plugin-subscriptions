@@ -1,6 +1,6 @@
 import type { ProviderUsage } from '../providers/common.js';
 import type { RequestEnd } from '../providers/replay.js';
-import { type TrackedProvider } from './constants.js';
+import { type TrackedProvider, type WindowKind } from './constants.js';
 import { type DaySums, type ModelSums } from './usage-schema.js';
 import { type UsageFileSystem } from './usage-files.js';
 import { WindowTracker, type WindowUsageEntry } from './window-tracker.js';
@@ -82,7 +82,7 @@ export declare class WindowStore {
     /** The request-end hook: synchronous, no I/O, never throws. */
     recordRequest(end: RequestEnd): void;
     /** The redemption hook: a credit redeemed through the plugin at `at`. */
-    redeem(provider: string, account: string, at: number): void;
+    redeem(provider: string, account: string, at: number, kinds: readonly WindowKind[]): void;
     /** Save every provider with unsaved changes now, ignoring the delay; never rejects. */
     flush(): Promise<void>;
     /** Resolves when no save is running or queued. */

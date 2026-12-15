@@ -101,6 +101,8 @@ export declare class PoolAdapter extends LlmAdapter {
      * exhausted member; within the preferred class it uses `switchMargin`.
      */
     private select;
+    /** Actionable QUOTA error when every usable account is exhausted: the pool never spills into paid credits. */
+    private quotaExhaustedError;
     /** Pin the serving member to the session (with bounded memory). */
     private remember;
     /**
@@ -109,11 +111,17 @@ export declare class PoolAdapter extends LlmAdapter {
      * of this request, or the health record (with the failure that parked it)
      * that kept a member out of the candidate set. A member is blocked until
      * both its member and account cooldowns expire; the recovery hint is scoped
-     * to THIS pool's members (the health registry is shared across pools).
+     * to THIS pool's members (the health registry is shared across pools) and
+     * is the provider's genuine reset when that is later than the capped
+     * internal cooldown. With cooldowns off no record exists, and the hint is
+     * the failed members' own upstream deadlines.
      *
      * A transiently failed member is preferred over another account's terminal
      * quota/auth failure so the retry path stays visible; only when every
-     * account is out of quota is the task told to stop.
+     * account is out of quota is the task told to stop. A single-member pool
+     * keeps its member's error as thrown (message and identity), adding only a
+     * recovery delay the error itself did not carry; an exhausted quota still
+     * gets the stop notice.
      */
     private exhausted;
     /**

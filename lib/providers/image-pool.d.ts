@@ -21,8 +21,11 @@ export declare class ImageAccountPool {
     private sticky;
     constructor(options?: {
         enabled?: boolean;
+        cooldown?: boolean;
         onWarn?: (message: string) => void;
     });
+    /** Apply the Settings toggle to image accounts as well as chat accounts. */
+    setCooldown(enabled: boolean): void;
     /** Login/logout clears cooling image members and stale session affinity. */
     clear(provider: ImageProvider, account?: string): void;
     request<S extends ImageSession>(request: ImageAccountRequest<S>): Promise<Response>;

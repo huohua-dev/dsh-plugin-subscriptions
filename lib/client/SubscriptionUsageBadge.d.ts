@@ -10,6 +10,8 @@ export declare function usageBadgeIcon(icons: {
     IconDataOutlineRegular?: ComponentType;
     IconDataOutline16?: ComponentType;
 }): ComponentType;
+/** The pill's refresh feedback, exposed as `data-refresh-state` for styling and tests. */
+export type UsageRefreshState = 'idle' | 'refreshing' | 'error';
 export type ModelSelection = {
     provider: string;
     model: string;
@@ -89,6 +91,26 @@ export declare function previewWindows(windows: readonly UsageWindow[], model?: 
  * remaining windows are all one click away in the dialog.
  */
 export declare function compactSegment(d: ProviderUsageDisplay, t?: Translate, mode?: QuotaDisplayMode): string;
+/** Pass the presentation clock only when budget markers are enabled. */
+export declare function compactQuotaRows(display: ProviderUsageDisplay, now?: number): Array<{
+    kind: 'session' | 'weekly';
+    shortLabel: '5h' | '7d';
+    usedPercent: number;
+    remainingPercent: number;
+    resetsAt?: number;
+    durationMs?: number;
+    target?: number;
+}>;
+/** Approximate a linear spending target from reset time and window duration. */
+export declare function budgetTargetRemaining(row: {
+    kind: 'session' | 'weekly';
+    resetsAt?: number;
+    durationMs?: number;
+}, now: number): number | undefined;
+/** Marker tone: red once over budget; orange when within 10 pp of the target. */
+export declare function budgetTargetTone(remainingPercent: number, targetPercent: number): 'over' | 'near' | 'safe';
+/** Neutral healthy fill; vivid warm tones indicate reduced remaining quota. */
+export declare function compactQuotaColor(remaining: number): string;
 /**
  * Remember the most recent subscription in this view, including its model
  * scope, and drop it as soon as the session settles on a provider that is not

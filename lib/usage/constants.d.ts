@@ -26,8 +26,6 @@ export declare const REPORTED_KIND: Readonly<Record<Exclude<UsageWindow['kind'],
  * itself from fixed values, so it is nominal (rule 3) and absent here.
  */
 export declare const DISCLOSED_START_SOURCE: Readonly<Partial<Record<TrackedProvider, 'disclosed' | 'length'>>>;
-/** Kinds a Codex credit redeemed through the plugin resets at the redemption instant. */
-export declare const REDEMPTION_RESET_KINDS: readonly WindowKind[];
 /**
  * The strict reset-matching tolerance: an observed reset within
  * this distance of the open entry's reset is the same window (jitter); a

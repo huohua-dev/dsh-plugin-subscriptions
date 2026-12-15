@@ -228,13 +228,13 @@ export declare class WindowTracker {
     add(provider: string, account: string, model: string, finishedAt: number, counts: TokenCounts): string[];
     /**
      * A credit redeemed through the plugin at `at` (confirmed success only):
-     * the account's open 5-hour and weekly entries end early, exactly, and new
-     * entries open from `at`. An absent series
+     * only the account-wide allowances restored by this credit end early.
+     * New entries open from `at`. An absent series
      * is skipped because it creates no new entry; its open entry keeps
      * counting, and the moved reset is applied by the snapshot rules
      * once the window is reported again.
      */
-    redeem(provider: string, account: string, at: number): void;
+    redeem(provider: string, account: string, at: number, kinds: readonly WindowKind[]): void;
     /**
      * Apply every transition due by `now`: resets reached (even with
      * no request), first resets R1 reached, and stale chained entries closed

@@ -29,6 +29,29 @@ export interface MemberQuota {
     urgency: number;
     /** Epoch ms of the snapshot this was computed from; 0 when none. */
     fetchedAt: number;
+    /**
+     * True only when scored from a fresh, successful, supported snapshot that
+     * contained at least one window applicable to this member. Absent for
+     * unsupported providers, fetch errors, negative-cache fallbacks, stale SWR
+     * reads, and snapshots without an applicable window.
+     */
+    freshEvidence?: true;
+}
+/** Options controlling freshness requirements for {@link PoolUsageTracker.quotaFor}. */
+export interface QuotaLookupOptions {
+    /** Await a live refresh when the cached snapshot is stale instead of serving SWR. */
+    fresh?: boolean;
+    /** Require a snapshot fetched at or after this epoch ms (still respects failure cooldowns). */
+    minFetchedAt?: number;
+}
+/** Options controlling cache-bypass pacing for {@link PoolUsageTracker.snapshotFor}. */
+export interface UsageSnapshotOptions {
+    /**
+     * Minimum interval in ms between forced cache bypasses for one account
+     * (used by status-bar badge clicks with `resetPoolHealth: false`).
+     * Omitted by Settings' manual Refresh, which always bypasses a fresh snapshot.
+     */
+    minForceIntervalMs?: number;
 }
 /**
  * Per-ACCOUNT usage snapshots with in-flight dedupe and
@@ -43,6 +66,9 @@ export declare class PoolUsageTracker {
     private readonly ttlMs;
     private readonly entries;
     private readonly inflight;
+    private readonly expiredFetches;
+    /** Start timestamp of the last rate-limited forced refresh per `provider/account`. */
+    private readonly lastLimitedForceAt;
     constructor(fetcherFor: (provider: ProviderId, account: string) => (() => Promise<ProviderUsage>) | undefined, ttlMs?: number);
     /**
      * The quota view of one member. A cold cache awaits the first fetch; a
@@ -57,7 +83,7 @@ export declare class PoolUsageTracker {
      * @param member - the pool member to score (account resolved).
      * @returns availability plus the urgency score.
      */
-    quotaFor(member: ConcretePoolMember, normalized?: boolean): Promise<MemberQuota>;
+    quotaFor(member: ConcretePoolMember, normalized?: boolean, options?: QuotaLookupOptions): Promise<MemberQuota>;
     /** Keep a known credit-spending risk blocked through usage-endpoint failures. */
     private failedQuota;
     /**
@@ -70,9 +96,10 @@ export declare class PoolUsageTracker {
      *   manual Refresh button). A live failure cooldown is never bypassed —
      *   retrying through it is exactly what turns a 429 into a permanent
      *   lockout, so even a forced call still answers from the negative cache.
+     * @param options - optionally limit repeated cache bypasses for a badge.
      * @returns `{ supported: false }` when the provider has no usage fetcher.
      */
-    snapshotFor(provider: ProviderId, account: string, force?: boolean): Promise<ProviderUsage>;
+    snapshotFor(provider: ProviderId, account: string, force?: boolean, options?: UsageSnapshotOptions): Promise<ProviderUsage>;
     /**
      * Store a snapshot the provider pushed on its own (Muse reports usage at the
      * start of every response stream), as fresh as a completed fetch. A snapshot
@@ -80,7 +107,7 @@ export declare class PoolUsageTracker {
      */
     record(provider: ProviderId, account: string, snapshot: ProviderUsage): void;
     /** Decorate a copy for UI consumers; raw snapshots and routing stay unchanged. */
-    displaySnapshotFor(provider: ProviderId, account: string, force?: boolean): Promise<ProviderUsage>;
+    displaySnapshotFor(provider: ProviderId, account: string, force?: boolean, options?: UsageSnapshotOptions): Promise<ProviderUsage>;
     /** Recheck after an inference quota failure without erasing another model lane's exhaustion. */
     expire(provider: ProviderId, account: string): void;
     /** Drop cached snapshots: one account, or a whole provider when `account` is omitted. */

@@ -8,6 +8,16 @@ export declare function setUsageBadgeMode(mode: UsageBadgeMode): void;
 export declare function subscribeUsageBadgeMode(notify: () => void): () => void;
 /** Shared React snapshot used by the settings control and every mounted badge. */
 export declare function useUsageBadgeMode(): UsageBadgeMode;
+/** Local-only visual preference; does not alter the provider or fetched usage. */
+export type UsageBadgeStyle = 'compact' | 'text';
+export declare function readUsageBadgeStyle(): UsageBadgeStyle;
+export declare function setUsageBadgeStyle(style: UsageBadgeStyle): void;
+export declare function subscribeUsageBadgeStyle(notify: () => void): () => void;
+export declare function useUsageBadgeStyle(): UsageBadgeStyle;
+export declare function readBudgetTargetLine(): boolean;
+export declare function setBudgetTargetLine(enabled: boolean): void;
+export declare function subscribeBudgetTargetLine(notify: () => void): () => void;
+export declare function useBudgetTargetLine(): boolean;
 /** Independent of badge visibility; defaults preserve existing used semantics. */
 export type QuotaDisplayMode = 'used' | 'remaining';
 /** Read the browser preference; blocked storage retains the default display. */

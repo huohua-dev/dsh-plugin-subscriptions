@@ -82,6 +82,16 @@ export declare function hostSupportsImageOffload(): boolean;
  * @param maxBase64Bytes - the route's budget for all inline image data.
  */
 export declare function requiredImageOffloadCount(messages: readonly TranslatableMessage[], maxBase64Bytes: number): number;
+/**
+ * How many of the oldest retained input images to offload after a gateway
+ * rejects a request with HTTP 413 (Payload Too Large), when the gateway's exact
+ * body limit is unknown. Aim to remove half the inline image bytes, oldest
+ * first. Always give the newest image one retry on its own if reaching that
+ * target would remove every image. A 413 with just one image offloads it.
+ * With no retained input images, return zero to preserve the HTTP error.
+ * @param messages - the resolved request, after {@link resolveImages}.
+ */
+export declare function reactiveImageOffloadCount(messages: readonly TranslatableMessage[]): number;
 /** Request-image target carrying every host generation's fields. */
 export interface ImageRequestProjection {
     width: number;

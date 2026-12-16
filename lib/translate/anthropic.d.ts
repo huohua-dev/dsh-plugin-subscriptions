@@ -232,6 +232,13 @@ export declare function markMessageCache(messages: readonly AnthropicMessage[], 
 /**
  * Build the Anthropic `system` array: the mandatory Claude Code identity
  * block, then the explicit system prompt, then any system-role messages.
+ *
+ * Text without non-whitespace content is left out: Anthropic rejects such a
+ * block (`system: text content blocks must be non-empty`), and the harness
+ * keeps an empty block for a prompt section that once had text and now renders
+ * to nothing — an MCP server whose instructions disappeared with its
+ * connection, for one. That block stays in the session's system message, so
+ * forwarding it would fail every later request of the session.
  * @param system - explicit system prompt, when set.
  * @param messages - conversation messages; the system-role text preceding the
  * conversation is appended, and a later one is left to {@link toAnthropicMessages}.

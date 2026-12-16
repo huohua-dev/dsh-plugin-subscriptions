@@ -599,6 +599,29 @@ test('toAnthropicSystem hoists only the system messages that precede the convers
   ], 'a later system message must not move in front of the cached history')
 })
 
+test('toAnthropicSystem leaves out system text without non-whitespace content', () => {
+  // DSH keeps an empty block for a prompt section that had text and now renders
+  // to nothing; Anthropic answers such a block with HTTP 400.
+  const history = [
+    message('system', [
+      { type: 'text', text: 'first section' },
+      { type: 'text', text: '' },
+      { type: 'text', text: ' \n\t' },
+      { type: 'text', text: 'last section' },
+    ]),
+    message('system', [{ type: 'text', text: '' }]),
+    message('user', [{ type: 'text', text: 'hi' }]),
+  ]
+  assert.deepEqual(toAnthropicSystem('  ', history), [
+    { type: 'text', text: CLAUDE_CODE_IDENTITY },
+    { type: 'text', text: 'first section' },
+    { type: 'text', text: 'last section', cache_control: { type: 'ephemeral', ttl: '1h' } },
+  ])
+  assert.deepEqual(toAnthropicSystem('', [message('system', [{ type: 'text', text: '' }])]), [
+    { type: 'text', text: CLAUDE_CODE_IDENTITY, cache_control: { type: 'ephemeral', ttl: '1h' } },
+  ], 'the cache mark falls back to the identity block when nothing else is left')
+})
+
 test('toAnthropicMessages: a mid-conversation system message rides in place as a reminder', () => {
   const messages = toAnthropicMessages([
     message('system', [{ type: 'text', text: 'opening' }]),

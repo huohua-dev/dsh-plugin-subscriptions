@@ -874,6 +874,13 @@ export function markMessageCache(
 /**
  * Build the Anthropic `system` array: the mandatory Claude Code identity
  * block, then the explicit system prompt, then any system-role messages.
+ *
+ * Text without non-whitespace content is left out: Anthropic rejects such a
+ * block (`system: text content blocks must be non-empty`), and the harness
+ * keeps an empty block for a prompt section that once had text and now renders
+ * to nothing — an MCP server whose instructions disappeared with its
+ * connection, for one. That block stays in the session's system message, so
+ * forwarding it would fail every later request of the session.
  * @param system - explicit system prompt, when set.
  * @param messages - conversation messages; the system-role text preceding the
  * conversation is appended, and a later one is left to {@link toAnthropicMessages}.
@@ -884,11 +891,11 @@ export function toAnthropicSystem(
   messages?: readonly TranslatableMessage[],
 ): Record<string, unknown>[] {
   const blocks: Record<string, unknown>[] = [{ type: 'text', text: CLAUDE_CODE_IDENTITY }]
-  if (system !== undefined && system.length > 0) blocks.push({ type: 'text', text: system })
+  if (system !== undefined && system.trim().length > 0) blocks.push({ type: 'text', text: system })
   const history = messages ?? []
   for (const message of history.slice(0, conversationStart(history))) {
     for (const block of message.content) {
-      if (block.type === 'text') blocks.push({ type: 'text', text: block.text })
+      if (block.type === 'text' && block.text.trim().length > 0) blocks.push({ type: 'text', text: block.text })
     }
   }
   // `tools` renders ahead of `system`, so this one marker caches both. It is

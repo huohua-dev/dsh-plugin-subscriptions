@@ -7,7 +7,13 @@ import { AUTH_COOLDOWN_MS, DEFAULT_QUOTA_COOLDOWN_MS, TRANSIENT_COOLDOWN_MS, Poo
 import { accountScoped } from './account-proxy.js'
 
 type ImageProvider = 'codex' | 'grok'
-interface ImageSession { accessToken: string; refreshToken: string; expiresAt: number }
+interface ImageSession {
+  accessToken: string
+  refreshToken: string
+  expiresAt: number
+  /** A Codex account imported from an OpenAI API key: billed per image, so tried after subscriptions. */
+  apiKey?: true
+}
 
 export interface ImageAccountRequest<S extends ImageSession> {
   provider: ImageProvider
@@ -48,7 +54,11 @@ export class ImageAccountPool {
       throw new LlmError('image_generate: no image account is logged in', 'MISSING_CREDENTIAL')
     }
     const pooling = this.options.enabled !== false
-    const members = (pooling ? accounts : accounts.slice(0, 1)).map(entry => entry.key)
+    // Subscription accounts generate within their plan; an API key pays per
+    // image, so a pool reaches it only after every subscription account.
+    const members = (pooling
+      ? [...accounts].sort((a, b) => Number(a.session.apiKey === true) - Number(b.session.apiKey === true))
+      : accounts.slice(0, 1)).map(entry => entry.key)
     const sticky = pooling && owner !== undefined ? this.sticky.get(owner)?.get(provider) : undefined
     const ordered = sticky !== undefined && members.includes(sticky)
       ? [sticky, ...members.filter(key => key !== sticky)] : members

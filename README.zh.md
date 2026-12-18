@@ -73,7 +73,7 @@
 
 | 路由 | 订阅 | 模型目录与认证 | 用量遥测 |
 |------|------|----------------|----------|
-| `codex` | ChatGPT Plus / Pro | 从 `chatgpt.com/backend-api/codex/models` 实时获取；浏览器 OAuth | 5 小时、每周、按模型每周窗口、套餐与 credits（`wham/usage`） |
+| `codex` | ChatGPT Plus / Pro（或 OpenAI API Key） | 从 `chatgpt.com/backend-api/codex/models` 实时获取；浏览器 OAuth，或导入 `sk-proj-…` / `sk-svcacct-…` 密钥（经 `api.openai.com`） | 5 小时、每周、按模型每周窗口、套餐与 credits（`wham/usage`） |
 | `claude` | Claude Pro / Max | 从 `api.anthropic.com/v1/models` 实时获取；自动导入 Claude Code 凭据或浏览器 OAuth | 5 小时、每周及按模型每周窗口（`api.anthropic.com/api/oauth/usage`） |
 | `grok` | X Premium (xAI) | 从 `api.x.ai/v1/models` 实时获取对话模型 + Grok CLI 推理档与上下文档位；浏览器 OAuth | 共享每周额度与订阅档位（`cli-chat-proxy.grok.com/v1/billing`） |
 | `copilot` | GitHub Copilot | 从 `api.githubcopilot.com/models` 实时获取（`/chat/completions` 与 `/responses` 双协议）；GitHub OAuth 设备码 | Copilot 未提供用量接口 |
@@ -155,6 +155,7 @@ dsh plugin --profile web update --latest dsh-plugin-subscriptions
    - **Qwen**：使用千问AI平台 API Key。要查看额度，请在该账号行点击**登录查询额度**。
    - **Muse Code**：在打开的 `auth.meta.com` 页面确认显示的验证码。
    - **Claude** 也可以直接导入现成的 `claude setup-token` 令牌：见[导入 Claude 令牌](docs/fork.zh.md#导入-claude-令牌)。
+   - **Codex** 也可以导入 OpenAI API Key（`sk-proj-…` / `sk-svcacct-…`），经 `api.openai.com` 按 token 计费：见[导入 OpenAI API Key](docs/fork.zh.md#导入-openai-api-keycodex)。
 3. 在任意会话中打开模型选择器（`/model`）选用已连接订阅下的模型。未登录的服务商不会出现在选择器中，直接请求会清晰返回 `MISSING_CREDENTIAL`。
 
 ### 多账号与模型池
@@ -252,7 +253,7 @@ DSH profile 中的核心插件配置示例：
 - [用量追踪与看板](docs/usage-tracking.zh.md) —— 用量看板本地存储、额度周期追踪、状态栏缓存与多进程持久化
 - [图片账号调度](docs/image-account-pool.zh.md) —— `image_generate`（生图与改图）的多账号故障转移机制
 - [开发指南](docs/development.zh.md) —— DSH 兼容性策略、构建/测试/Playwright 回归脚本、目录结构与发布流程
-- [Fork 说明](docs/fork.zh.md) —— Meta Muse Code、导入 Claude 令牌、账号级代理与预构建 `dist` 分支
+- [Fork 说明](docs/fork.zh.md) —— Meta Muse Code、导入 Claude 令牌、Codex 导入 OpenAI API Key、账号级代理与预构建 `dist` 分支
 
 ## 开发
 

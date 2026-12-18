@@ -11,5 +11,5 @@
 - [用量追踪](./usage-tracking.zh.md) — 用量看板存储结构、配额窗口生命周期、多进程并发持久化以及状态栏额度徽章缓存。
 - [图片账号调度](./image-account-pool.zh.md) — `image_generate` 的 `ImageAccountPool` 故障切换、会话亲和、冷却与重试边界。
 - [开发指南](./development.zh.md) — DSH 宿主兼容性策略、构建与单元测试命令、离线 Playwright UI 回归脚本、发布流程与仓库结构。
-- [Fork 说明](./fork.zh.md) — 本 fork 增加的内容：Meta Muse Code、导入 Claude 令牌、账号级代理与预构建 `dist` 分支。
+- [Fork 说明](./fork.zh.md) — 本 fork 增加的内容：Meta Muse Code、导入 Claude 令牌、Codex 导入 OpenAI API Key、账号级代理与预构建 `dist` 分支。
 - [`images/`](./images/) — README 与 [`screenshots.json`](../screenshots.json) 引用的界面截图。

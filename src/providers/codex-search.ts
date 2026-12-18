@@ -17,8 +17,9 @@ const RETRY_BASE_MS = 100
 export interface CodexWebSearchOptions {
   tokens: Pick<AccountTokenManager<CodexSession>, 'session'>
   /**
-   * The default account key, so the search leaves through that account's own
-   * proxy. Absent (a narrow embedder passing only `session`) runs unscoped.
+   * The account that serves searches (the first ChatGPT login), so the search
+   * uses that account and leaves through its own proxy. Absent (a narrow
+   * embedder passing only `session`) runs unscoped on the default account.
    */
   defaultAccount?: () => Promise<string | undefined>
   /**
@@ -47,12 +48,19 @@ export class CodexWebSearchProvider implements WebSearchProvider {
     const account = await this.options.defaultAccount?.()
     let session: CodexSession
     try {
-      session = await accountScoped('codex', account, () => this.options.tokens.session())
+      session = await accountScoped('codex', account, () => this.options.tokens.session(account))
     } catch (cause) {
       throw new WebError(
         'Codex Web Search requires a logged-in Codex account; log in via Settings → Subscriptions',
         'CODEX_AUTH_REQUIRED',
         { cause },
+      )
+    }
+    if (session.apiKey === true) {
+      // The search endpoint is part of the ChatGPT backend, which refuses API keys.
+      throw new WebError(
+        'Codex Web Search requires a ChatGPT login; an OpenAI API key cannot use it. Log in via Settings → Subscriptions',
+        'CODEX_AUTH_REQUIRED',
       )
     }
     const body = {

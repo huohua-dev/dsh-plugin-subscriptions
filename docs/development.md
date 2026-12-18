@@ -33,7 +33,7 @@ Type checking runs inside both `pnpm build` (`tsc`) and `pnpm test` (`tsc -p tsc
 
 ## Offline Playwright UI regression checks
 
-Nine standalone browser scripts under `test/*-browser.mjs` bundle React fixtures via the installed `rolldown` package and drive headless Chromium completely offline (no live DSH server, no real accounts or credentials).
+Ten standalone browser scripts under `test/*-browser.mjs` bundle React fixtures via the installed `rolldown` package and drive headless Chromium completely offline (no live DSH server, no real accounts or credentials).
 
 DSH 0.3 provides UI components through its browser entry. Unit and browser tests use `test/host-primitives.cjs` to load the published client factories. The installed plugin uses the host module loader.
 
@@ -67,6 +67,9 @@ PLAYWRIGHT_PATH=/path/to/playwright node test/compact-quota-browser.mjs
 
 # 9. Quota refresh, shared requests and failure recovery
 PLAYWRIGHT_PATH=/path/to/playwright node test/subscription-usage-refresh-browser.mjs
+
+# 10. Codex OpenAI API key import form (masked input, refusal, API-key badge, no quota)
+PLAYWRIGHT_PATH=/path/to/playwright node test/codex-api-key-browser.mjs
 
 ```
 

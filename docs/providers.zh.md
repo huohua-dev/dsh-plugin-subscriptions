@@ -13,6 +13,7 @@
 - **OAuth 流程**：基于授权码 + PKCE 对接 `https://auth.openai.com/oauth/authorize` 与 `https://auth.openai.com/oauth/token`，使用官方 Codex CLI 客户端 ID（`app_EMoamEEZ73f0CkXaXp7hrann`），本地回调监听 `localhost` 端口 `1455` 或 `1457`（`/auth/callback`）。
 - **令牌刷新**：授权码换取令牌采用 `application/x-www-form-urlencoded`，刷新令牌采用 JSON（`grant_type: "refresh_token"`），并在到期前 5 分钟提前刷新。遇到永久性刷新错误码（`refresh_token_expired`、`refresh_token_reused`、`refresh_token_invalidated`、`invalid_grant`）时会移除已存会话并提示重新登录。
 - **工作区 + 用户复合账号 Key**：会话按 JSON 元组 `[chatgpt_account_id, "user", chatgpt_user_id]` 建键（依次回退到 `[chatgpt_account_id, "email", email]`，以及旧版无身份信息会话的纯 `accountId`），确保同一 ChatGPT Team/Enterprise 工作区下的多个用户互不覆盖。旧版仅按工作区建键的记录会自动原地迁移并保留别名映射（`src/auth/store.ts`）。
+- **OpenAI API Key**：**导入 API Key** 会把项目密钥（`sk-proj-…`）或服务账号密钥（`sk-svcacct-…`）存为 Codex 账号（`apiKey: true`，按 `api-key-<sha256 摘要>` 建键），导入时用 `GET https://api.openai.com/v1/models` 校验一次（只有 401 会拒绝）。这类账号经 `https://api.openai.com/v1/responses` 流式请求、不带 `chatgpt-account-id`，模型列表来自 `/v1/models`（只保留推理模型，同名模型借用 ChatGPT 目录元数据），从不刷新、不报告用量、从不发送 `service_tier: "priority"`；组织未验证而被拒绝推理摘要时，会去掉 `reasoning.summary` 重试一次。详见 [Fork 说明](./fork.zh.md#导入-openai-api-keycodex)。
 
 ### 端点与目录版本自动探测
 
@@ -34,8 +35,8 @@
 - **购买额度（Credits）**：从 `wham/usage` 解析 `credits`（`balance`、`unlimited`、`has_credits`、`overage_limit_reached`）并在设置页与状态栏展示。界面会隐藏非正数值余额（`<= 0`）；正余额账号在订阅窗口耗尽后可作为账号池兜底候选（详见[账号池与限流机制](./pool-and-rate-limits.zh.md)）。
 - **手动重置卡**仅在用户确认后通过 `/consume` 兑换。Go 要求月用量达到 80%，Pro 要求周用量达到 80%。Plus 和 Business Standard 除了周用量达到 80% 外，还可以在 5 小时额度用完、且所选卡将在 3 天内到期时兑换。详见[重置卡兑换规则](./pool-and-rate-limits.zh.md#codex-重置卡手动兑换护栏)。
 - **`web_search` 与 `image_generate` 工具**：
-  - 将 `CodexWebSearchProvider` 注册到 DSH 原生 `web_search` 能力插槽（`ctx.web`），调用 `https://chatgpt.com/backend-api/codex/alpha/search`（模型 `gpt-5.6-terra`，传输/5xx 最多尝试 5 次，响应上限 2 MiB）。在设置中关闭 Codex 的 `web_search` 开关只会令其 `available()` 返回 `false`，将能力让渡给其他已注册搜索服务商，而不会禁用宿主工具。
-  - 作为 `image_generate` 的默认首选服务商（`gpt-image-2`，经 `/backend-api/codex/images/{generations,edits}`），通过[图片账号调度](./image-account-pool.zh.md)管理多账号。
+  - 将 `CodexWebSearchProvider` 注册到 DSH 原生 `web_search` 能力插槽（`ctx.web`），调用 `https://chatgpt.com/backend-api/codex/alpha/search`（模型 `gpt-5.6-terra`，传输/5xx 最多尝试 5 次，响应上限 2 MiB），由第一个 ChatGPT 登录提供（API Key 账号会被拒绝）。在设置中关闭 Codex 的 `web_search` 开关只会令其 `available()` 返回 `false`，将能力让渡给其他已注册搜索服务商，而不会禁用宿主工具。
+  - 作为 `image_generate` 的默认首选服务商（`gpt-image-2`，经 `/backend-api/codex/images/{generations,edits}`；API Key 账号改用 `https://api.openai.com/v1/images/{generations,edits}`，并排在所有订阅账号之后），通过[图片账号调度](./image-account-pool.zh.md)管理多账号。
 
 ---
 

@@ -6,6 +6,7 @@
 
 - **Meta Muse Code**（`muse` 路由）——设备码登录、按 Muse CLI 形态发送的 Responses API 请求、从 key 签发响应读取用量窗口，以及提前收尾保护（`museAutoContinue`）。
 - **导入 Claude 令牌**——把 `claude setup-token`（`sk-ant-oat01-…`）令牌作为不可刷新的 Claude 账号导入。
+- **Codex 导入 OpenAI API Key**——把 OpenAI 项目密钥（`sk-proj-…`）或服务账号密钥（`sk-svcacct-…`）作为 Codex 账号导入，经 `api.openai.com` 按 token 计费。
 - **账号级代理与「测试拉取模型」**——见[账号与模型管理](./account-management.zh.md#逐个账号验证代理)。
 - **账号池不消耗 Codex credits**——适用窗口已耗尽的账号无论 credits 余额多少都会被跳过（上游会把有 credits 的 Codex 账号留作最后兜底）；额度徽标会如实提示，余额为 0 时不显示。
 - **瞬时失败不进入冷却**——没有 Codex 过载提示的 `SERVER`、`TIMEOUT`、`TRANSPORT` 错误和空响应只在当次请求内切换账号，不留冷却记录。因此上游的「记住失败账号（冷却）」开关（`pool.cooldown`，`0.11.0`）在本 fork 中只管限流、额度、凭证和套餐可用性这几类冷却。账号池耗尽时，等待即可恢复的成员优先于其他账号的凭证失败上报；额度耗尽即使在单账号池里也保留「已停止」提示。
@@ -40,3 +41,18 @@ Muse Code 复用 Muse CLI 自己的登录方式：在 `auth.meta.com` 走设备�
 - **不会替换其他登录。** 粘贴的令牌按令牌本身归档,重复导入同一个令牌是原地更新,也不会覆盖同一个人以邮箱归档、可刷新的登录。
 - **请自己留一份。** `claude setup-token` 不会再次显示令牌;而本功能之前的插件版本不认识粘贴的令牌,下次写入 `auth.json` 时会把它们丢掉。
 - **其他 Anthropic 密钥会被点名而不是误用。** API key(`sk-ant-api…`)、refresh token(`sk-ant-ort…`)和 claude.ai 会话密钥(`sk-ant-sid…`)会被拒绝并告知应当粘贴什么;以前它们会走到 OAuth 授权码交换,得到含糊的 `invalid_grant`。
+
+## 导入 OpenAI API Key（Codex）
+
+Codex 也可以使用 OpenAI Platform 的 API Key：[platform.openai.com/api-keys](https://platform.openai.com/api-keys) 中的**项目密钥**（`sk-proj-…`）或**服务账号密钥**（`sk-svcacct-…`）。在 **设置 → 订阅 → Codex → 导入 API Key** 里粘贴即可。粘贴内容可以是裸密钥、带引号的密钥、`export OPENAI_API_KEY=…` 或 `.env` 中的一行，取其中的密钥（一次只导入一个，一段内容里出现多个不同密钥会被拒绝）。把密钥粘贴进浏览器登录的手动兜底框（*粘贴回调 URL 或授权码*）同样会导入，并结束那次浏览器授权。管理员密钥（`sk-admin-…`）不能调用模型，会被拒绝并说明原因；其他 `sk-…` 字符串不会被识别。
+
+API Key 会成为与 ChatGPT 登录并列的 Codex 账号，区别如下：
+
+- **走公共 API，按 token 计费。** 请求发往 `https://api.openai.com/v1/responses`（同样的 Responses 请求，不带 `chatgpt-account-id` 请求头），而不是 ChatGPT 后端，与 Codex CLI 的 API Key 模式一致。`image_generate` 使用 `https://api.openai.com/v1/images/{generations,edits}`。这些都计入该密钥所属的 OpenAI 项目，不占用 ChatGPT 订阅。
+- **独立的模型列表。** 目录来自 `GET /v1/models`，只保留编码代理能通过 Responses API 驱动的推理模型（GPT-5 及以后、o3/o4、`codex-…`），不列带日期的快照以及 audio、realtime、search、image、chat 变体。某个 ChatGPT 账号也列出的模型，会借用那份目录的显示名、上下文窗口和推理档位；其余模型使用内置默认值。没有模型读取权限的受限密钥（403）改列内置目录；**测试拉取模型** 仍会显示 403。
+- **没有额度、不过期、不刷新。** 账号卡片显示 **API Key** 标记和脱敏标识（`sk-proj-…ab12`），而不是邮箱和过期时间，用量区域会说明没有订阅额度。插件从不刷新它：密钥被撤销后请求会带着 OpenAI 自己的 401 失败（不会重发），它的模型也会从选择器中消失，直到你退出该账号并导入新的密钥。
+- **只在导入时校验一次。** 一次 `GET /v1/models` 请求即可区分可用和被拒的密钥：401 会连同 OpenAI 给出的原因被拒绝，且不保存任何内容。其他回应——403（受限密钥或地区限制）、429、5xx、没有网络——都会保留密钥，第一次请求时才见分晓。
+- **账号池。** 它像其他账号一样加入 Codex 账号池。默认的 `quota_aware` 策略下，没有额度信息的账号得分为 0，因此排在仍有额度的 ChatGPT 账号之后（在接近用满的账号之前）；`priority` 策略按账号顺序，若希望先用订阅，就不要把它设为默认（★）。如不想让它参与账号池，在 **管理** 里关闭该账号的 **参与 LLM 账号池**。开启账号池时，`image_generate` 会先尝试所有订阅账号，再用 API Key。
+- **没有极速模式、网页搜索和重置卡。** 在 API Key 上 `service_tier: "priority"` 是按价计费的优先处理，因此速度开关不会对它发送该字段。Codex `web_search` 依赖 ChatGPT 后端，由第一个 ChatGPT 登录提供；只登录了 API Key 时会被拒绝。重置卡和购买额度对 API Key 不存在。
+- **未验证的组织。** 组织未完成验证时，OpenAI 会拒绝返回推理摘要（`param: "reasoning.summary"`）；此时插件会去掉摘要重发请求，并在重启前对该密钥一直不再请求摘要。部分模型的流式输出也可能要求验证，这类错误会按 OpenAI 原文显示。
+- **不会替换其他登录。** 密钥按自身摘要（`api-key-…`）归档，重复导入同一个密钥是原地更新，也不会影响任何 ChatGPT 登录。

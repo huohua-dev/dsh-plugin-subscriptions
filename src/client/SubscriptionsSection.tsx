@@ -66,6 +66,8 @@ export interface AccountStatus {
   plan?: string
   /** A Claude account made from a pasted token: it cannot refresh and may not read usage. */
   staticToken?: boolean
+  /** A Codex account imported from an OpenAI API key: billed per token, no expiry, no quota. */
+  apiKey?: boolean
   isDefault: boolean
   /** Qwen only: whether this account has a live console session for quota. */
   quotaLinked?: boolean
@@ -220,6 +222,19 @@ const PROVIDERS: readonly { id: SubscriptionProvider; name: string }[] = [
 const MANUAL_CALLBACK_PROVIDERS: ReadonlySet<SubscriptionProvider> = new Set([
   'codex', 'claude', 'grok', 'google-ai-ultra',
 ])
+
+/** Providers whose card offers a paste-in credential import (Claude token, OpenAI API key). */
+type TokenImportProvider = 'claude' | 'codex'
+
+function isTokenImportProvider(provider: SubscriptionProvider): provider is TokenImportProvider {
+  return provider === 'claude' || provider === 'codex'
+}
+
+/** The copy of one provider's import form: button, hint and placeholder. */
+const TOKEN_IMPORT_COPY: Record<TokenImportProvider, { button: SubscriptionsKey; hint: SubscriptionsKey; placeholder: SubscriptionsKey }> = {
+  claude: { button: 'addAccountToken', hint: 'tokenImportHint', placeholder: 'tokenImportPlaceholder' },
+  codex: { button: 'addAccountApiKey', hint: 'apiKeyImportHint', placeholder: 'apiKeyImportPlaceholder' },
+}
 
 /** Sort connected providers first, then by their display names. */
 export function sortedSubscriptionProviders(statuses: Partial<Record<SubscriptionProvider, ProviderStatus>>) {
@@ -771,8 +786,11 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
   const [manualBusy, setManualBusy] = useState<Partial<Record<SubscriptionProvider, boolean>>>({})
   /** Providers with a paste in flight; a ref so a double click in one tick is still caught. */
   const manualInflightRef = useRef(new Set<SubscriptionProvider>())
-  /** The Claude "Import token" form: open, the pasted text, a request in flight, and the last refusal. */
-  const [tokenFormOpen, setTokenFormOpen] = useState(false)
+  /**
+   * The paste-in import form (Claude "Import token", Codex "Import API key"):
+   * which card has it open, the pasted text, a request in flight, and the last refusal.
+   */
+  const [tokenForm, setTokenForm] = useState<TokenImportProvider>()
   const [tokenDraft, setTokenDraft] = useState('')
   const [tokenBusy, setTokenBusy] = useState(false)
   const [tokenError, setTokenError] = useState<string | undefined>(undefined)
@@ -1107,26 +1125,27 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
     await refresh()
   }, [rpc, manualDrafts, setProviderError, setManualError, refresh])
 
-  const openTokenForm = useCallback((): void => {
+  const openTokenForm = useCallback((provider: TokenImportProvider): void => {
     setTokenError(undefined)
-    setTokenFormOpen(true)
+    setTokenDraft('')
+    setTokenForm(provider)
   }, [])
 
   const closeTokenForm = useCallback((): void => {
-    setTokenFormOpen(false)
+    setTokenForm(undefined)
     setTokenDraft('')
     setTokenError(undefined)
   }, [])
 
-  /** Import the pasted Claude token as an account; the form stays open, with the reason, when it is refused. */
+  /** Import the pasted token or API key as an account; the form stays open, with the reason, when it is refused. */
   const submitToken = useCallback(async (): Promise<void> => {
-    if (rpc === undefined || tokenBusy) return
+    if (rpc === undefined || tokenBusy || tokenForm === undefined) return
     const token = tokenDraft.trim()
     if (token === '') return
     setTokenBusy(true)
     setTokenError(undefined)
     try {
-      await callSubscriptionsAuth<{ account: string }>(rpc, 'importToken', { provider: 'claude', token })
+      await callSubscriptionsAuth<{ account: string }>(rpc, 'importToken', { provider: tokenForm, token })
       if (mountedRef.current) closeTokenForm()
       await refresh()
     } catch (error) {
@@ -1134,7 +1153,7 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
     } finally {
       if (mountedRef.current) setTokenBusy(false)
     }
-  }, [rpc, tokenBusy, tokenDraft, closeTokenForm, refresh])
+  }, [rpc, tokenBusy, tokenForm, tokenDraft, closeTokenForm, refresh])
 
   const saveQwenKey = useCallback(async (): Promise<void> => {
     if (rpc === undefined) return
@@ -1311,12 +1330,6 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
                       </button>
                     </>
                   )}
-                  {!busy && id === 'claude' && (
-                    <button type="button" aria-expanded={tokenFormOpen} disabled={tokenBusy}
-                      onClick={() => { if (tokenFormOpen) closeTokenForm(); else openTokenForm() }}>
-                      {t('addAccountToken')}
-                    </button>
-                  )}
                   {!busy && accounts.length > 0 && id !== 'claude' && id !== 'qwen' && (
                     <div className="dsh-subscription-add-account">
                       <SettingHelp title={t('addAccount')} hint={t('addAccountHint')} t={t} />
@@ -1324,6 +1337,13 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
                         <ProviderActionIcon icon="add" />{t('addAccount')}
                       </button>
                     </div>
+                  )}
+                  {/* After the browser sign-in buttons: a pasted credential is the alternative path. */}
+                  {!busy && isTokenImportProvider(id) && (
+                    <button type="button" aria-expanded={tokenForm === id} disabled={tokenBusy}
+                      onClick={() => { if (tokenForm === id) closeTokenForm(); else openTokenForm(id) }}>
+                      {t(TOKEN_IMPORT_COPY[id].button)}
+                    </button>
                   )}
                   {/* 与同排其它按钮一致：登录/取消进行中不开第二个写配置的弹窗。 */}
                   {!busy && <button type="button" aria-haspopup="dialog"
@@ -1362,9 +1382,9 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
               <p style={styles.statusLine}>{status.detail}</p>
             )}
             {errors[id] !== undefined && <p style={styles.errorLine}>{errors[id]}</p>}
-            {id === 'claude' && tokenFormOpen && !busy && (
+            {isTokenImportProvider(id) && tokenForm === id && !busy && (
               <form style={styles.tokenForm} onSubmit={(event) => { event.preventDefault(); void submitToken() }}>
-                <p style={styles.statusLine}>{t('tokenImportHint')}</p>
+                <p style={styles.statusLine}>{t(TOKEN_IMPORT_COPY[id].hint)}</p>
                 <div style={styles.manualRow}>
                   {/* A password field keeps the secret off the screen. */}
                   <input
@@ -1373,9 +1393,9 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
                     autoFocus
                     spellCheck={false}
                     style={styles.manualInput}
-                    aria-label={t('addAccountToken')}
+                    aria-label={t(TOKEN_IMPORT_COPY[id].button)}
                     value={tokenDraft}
-                    placeholder={t('tokenImportPlaceholder')}
+                    placeholder={t(TOKEN_IMPORT_COPY[id].placeholder)}
                     onChange={event => setTokenDraft(event.target.value)}
                   />
                   <button type="submit" disabled={tokenBusy || tokenDraft.trim() === ''}>
@@ -1422,6 +1442,9 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
                     {account.staticToken === true && (
                       <span style={styles.usagePlan} title={t('accountTokenHint')}>{t('accountTokenBadge')}</span>
                     )}
+                    {account.apiKey === true && (
+                      <span style={styles.usagePlan} title={t('accountApiKeyHint')}>{t('accountApiKeyBadge')}</span>
+                    )}
                     {account.expiresAt !== undefined && (
                       <span style={styles.statusLine}>
                         {t('accountExpires', { date: new Date(account.expiresAt).toLocaleString() })}
@@ -1445,7 +1468,9 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
                       {usage && usage.supported !== false && <UsageFreshness usage={usage} t={t} />}
                       {usage?.supported === false && (
                         <p style={styles.statusLine}>
-                          {t(account.staticToken === true ? 'usageTokenUnsupported' : id === 'qwen' ? 'qwenUsageNote' : 'quotaUnsupported')}
+                          {t(account.staticToken === true ? 'usageTokenUnsupported'
+                            : account.apiKey === true ? 'usageApiKeyUnsupported'
+                              : id === 'qwen' ? 'qwenUsageNote' : 'quotaUnsupported')}
                         </p>
                       )}
                       {usage === undefined && usageError === undefined && (
@@ -1543,12 +1568,13 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
             )}
             {busy && deviceCode === undefined && MANUAL_CALLBACK_PROVIDERS.has(id) && (
               <details style={styles.manual}>
-                <summary>{t(id === 'claude' ? 'manualSummaryClaude' : 'manualSummary')}</summary>
+                <summary>{t(id === 'claude' ? 'manualSummaryClaude' : id === 'codex' ? 'manualSummaryCodex' : 'manualSummary')}</summary>
                 <div style={styles.manualRow}>
                   <input
                     style={styles.manualInput}
                     value={manualDrafts[id]}
-                    placeholder={t(id === 'claude' ? 'manualPlaceholderClaude' : id === 'google-ai-ultra' ? 'googleCallbackHint' : 'manualPlaceholder')}
+                    placeholder={t(id === 'claude' ? 'manualPlaceholderClaude' : id === 'codex' ? 'manualPlaceholderCodex'
+                      : id === 'google-ai-ultra' ? 'googleCallbackHint' : 'manualPlaceholder')}
                     onChange={event => setManualDrafts(prev => ({ ...prev, [id]: event.target.value }))}
                   />
                   <button type="button" disabled={manualBusy[id] === true} onClick={() => { void submitManual(id) }}>

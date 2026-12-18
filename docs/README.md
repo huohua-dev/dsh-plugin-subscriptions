@@ -11,5 +11,5 @@ Reference guides and architecture notes for `dsh-plugin-subscriptions` (see [REA
 - [Usage tracking](./usage-tracking.md) — Usage Dashboard storage, quota window lifecycle, multi-process durability, and status-bar badge caching.
 - [Image account scheduling](./image-account-pool.md) — `ImageAccountPool` failover, affinity, cooldowns, and retry boundaries for `image_generate`.
 - [Development](./development.md) — DSH host compatibility policy, build/test commands, offline Playwright UI regression scripts, release workflow, and repository layout.
-- [Fork notes](./fork.md) — what huohua-dev/dsh-plugin-subscriptions adds: Meta Muse Code, Claude token import, per-account proxies, and the prebuilt `dist` branch.
+- [Fork notes](./fork.md) — what huohua-dev/dsh-plugin-subscriptions adds: Meta Muse Code, Claude token import, Codex OpenAI API key import, per-account proxies, and the prebuilt `dist` branch.
 - [`images/`](./images/) — UI screenshots referenced by the READMEs and [`screenshots.json`](../screenshots.json).

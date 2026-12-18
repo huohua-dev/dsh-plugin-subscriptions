@@ -57,6 +57,8 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readClaudeCodeCredentials, refreshClaudeSynced } from './auth/claude-code-creds.js'
 import { claudeTokenLabel, parseClaudeKeyInput } from './auth/claude-token.js'
+import { codexSessionFromApiKey, parseOpenAiKeyInput } from './auth/openai-key.js'
+import { checkOpenAiApiKey } from './providers/openai-api.js'
 import { ResetRedemption, type ResetConsumeOutcome } from './providers/reset-redemption.js'
 import { BadRequest, registerAuthRpc } from './auth/rpc.js'
 import type {
@@ -136,9 +138,9 @@ import { PoolCooldown } from './pool-cooldown.js'
 import type { RequestEnd } from './providers/replay.js'
 import {
   CodexAdapter,
+  codexAccountLabel,
   codexFlow,
   CODEX_PREEMPT_MS,
-  codexProfileClaims,
   exchangeCodexCode,
   fetchCodexUsage,
   fetchCodexResetCredits,
@@ -517,12 +519,10 @@ function resolveCatalog(models: Config['models']): Record<ProviderId, ModelEntry
 function accountOf(provider: ProviderId, session: StoredSession | undefined): string | undefined {
   if (session === undefined) return undefined
   switch (provider) {
-    case 'codex': {
-      const codex = session as CodexSession
-      // Sessions stored before identity claims were persisted still carry the
-      // id token: decode the email on the fly instead of forcing a re-login.
-      return codex.emailAddress ?? codexProfileClaims(codex.idToken).emailAddress ?? codex.accountId
-    }
+    // Sessions stored before identity claims were persisted still carry the
+    // id token: the label decodes the email on the fly instead of forcing a
+    // re-login. An API key is shown as a masked handle.
+    case 'codex': return codexAccountLabel(session as CodexSession)
     case 'claude': {
       const claude = session as ClaudeSession
       // A pasted token has no e-mail unless its profile could be read; a masked
@@ -766,11 +766,13 @@ export class SubscriptionsAuthController implements AuthController {
         // A pasted Claude token has no known expiry (the stored one is only an
         // upper bound), so the page is told what kind of account it is instead.
         const staticToken = provider === 'claude' && (session as ClaudeSession).staticToken === true
+        // An OpenAI API key never expires on its own; it is shown as a key.
+        const apiKey = provider === 'codex' && (session as CodexSession).apiKey === true
         return {
           key,
           isDefault: index === 0,
           // A static platform key has no real expiry; do not show a fake one.
-          ...staticToken ? { staticToken: true } : provider === 'qwen' ? {} : { expiresAt: session.expiresAt },
+          ...staticToken ? { staticToken: true } : apiKey ? { apiKey: true } : provider === 'qwen' ? {} : { expiresAt: session.expiresAt },
           ...account === undefined ? {} : { account },
           ...plan === undefined ? {} : { plan },
           ...provider === 'qwen'
@@ -1166,14 +1168,15 @@ export class SubscriptionsAuthController implements AuthController {
   private importing: Promise<unknown> = Promise.resolve()
 
   /**
-   * Turn a pasted Claude token into a stored account, without any browser
-   * attempt. A token that is refused changes nothing; one that is stored
-   * supersedes whatever browser attempt was in flight.
-   * @param provider - must be `claude`.
-   * @param input - the pasted text; the `sk-ant-oat…` token in it is used.
+   * Turn a pasted credential into a stored account, without any browser
+   * attempt: a Claude `sk-ant-oat…` token, or an OpenAI API key (`sk-proj-…`,
+   * `sk-svcacct-…`) for Codex. A credential that is refused changes nothing;
+   * one that is stored supersedes whatever browser attempt was in flight.
+   * @param provider - `claude` or `codex`.
+   * @param input - the pasted text; the token or key in it is used.
    * @returns the stored account's key.
    * @throws BadRequest when the paste holds no usable token; Error when
-   *   Anthropic refuses it or another login action overtook the import.
+   *   the provider refuses it or another login action overtook the import.
    */
   importToken(provider: ProviderId, input: string): Promise<{ account: string }> {
     const run = this.importing.then(() => this.importTokenNow(provider, input))
@@ -1182,7 +1185,8 @@ export class SubscriptionsAuthController implements AuthController {
   }
 
   private async importTokenNow(provider: ProviderId, input: string): Promise<{ account: string }> {
-    if (provider !== 'claude') throw new BadRequest(`importing a pasted token is only supported for claude, not ${provider}`)
+    if (provider === 'codex') return this.importCodexKeyNow(input)
+    if (provider !== 'claude') throw new BadRequest(`importing a pasted token is only supported for claude and codex, not ${provider}`)
     const parsed = parseClaudeKeyInput(input)
     if (parsed === undefined) {
       throw new BadRequest('no Claude token found in the pasted text; expected the sk-ant-oat… token printed by `claude setup-token`')
@@ -1212,10 +1216,46 @@ export class SubscriptionsAuthController implements AuthController {
     return claudeSessionFromToken(token)
   }
 
+  /**
+   * Store a pasted OpenAI API key as a Codex account. It joins the ChatGPT
+   * logins of the route (and their pool) but is served by the public API and
+   * billed per token; importing the same key again updates its entry.
+   */
+  private async importCodexKeyNow(input: string): Promise<{ account: string }> {
+    const parsed = parseOpenAiKeyInput(input)
+    if (parsed === undefined) {
+      throw new BadRequest('no OpenAI API key found in the pasted text; expected an sk-proj-… or sk-svcacct-… key')
+    }
+    if (parsed.kind === 'unsupported') throw new BadRequest(parsed.message)
+    // The check is a network round trip: a login, logout or cancel landing
+    // meanwhile owns the provider now, and this write would be stale.
+    const claimed = this.claims.get('codex')
+    const session = await this.codexKeySession(parsed.key)
+    if (this.claims.get('codex') !== claimed) {
+      throw new Error('another login action changed the Codex accounts while the key was being checked; paste it again')
+    }
+    const account = await this.persist('codex', session)
+    this.claim('codex')
+    this.flows.pending('codex')?.cancel()
+    this.lastError.delete('codex')
+    this.onAuthChanged('codex', account)
+    return { account }
+  }
+
+  /** Vet a pasted OpenAI API key and build its session; `protected` so tests can stand in for OpenAI. */
+  protected async codexKeySession(key: string): Promise<CodexSession> {
+    await checkOpenAiApiKey(key)
+    return codexSessionFromApiKey(key)
+  }
+
   manual(provider: ProviderId, input: string): Promise<void> {
     // The paste box invites "the code" and gets the token `claude setup-token`
     // prints just as often; as a code it only ever failed the exchange.
     if (provider === 'claude' && input.includes('sk-ant-')) {
+      return this.importToken(provider, input).then(() => undefined)
+    }
+    // The same for an OpenAI API key pasted into the Codex box.
+    if (provider === 'codex' && parseOpenAiKeyInput(input) !== undefined) {
       return this.importToken(provider, input).then(() => undefined)
     }
     const attempt = this.flows.pending(provider)
@@ -1518,7 +1558,9 @@ export function apply(ctx: Context, config: Config): void {
           displayName: 'ChatGPT (Codex)',
           makeOptions: () => ({
             preemptMs: CODEX_PREEMPT_MS,
-            refresh: refreshCodex,
+            // An imported API key has nothing to refresh: handing it back
+            // unchanged is its refresh (and skips the store write).
+            refresh: session => session.apiKey === true ? Promise.resolve(session) : refreshCodex(session),
             isPermanent: isCodexPermanentRefreshError,
           }),
           onAccountRemoved: account => { authChanged('codex', account) },
@@ -1527,6 +1569,10 @@ export function apply(ctx: Context, config: Config): void {
         accountTokens.set('codex', tokens as AccountTokenManager<StoredSession>)
         usageFetchers.codex = async (account, signal) => accountScoped('codex', account, async () => {
           const session = await tokens.session(account)
+          // An API key is billed per token: no subscription windows, no
+          // credits, no reset cards. Routing scores it as an account without
+          // quota information, behind every account with measured quota.
+          if (session.apiKey === true) return { supported: false }
           const usage = await fetchCodexUsage(session, proxiedFetch, signal)
           try {
             const resetCredits = await fetchCodexResetCredits(session, proxiedFetch, signal)
@@ -2378,7 +2424,12 @@ export function apply(ctx: Context, config: Config): void {
     ctx.inject(['web'], webCtx => {
       webCtx.web.registerSearchProvider(new CodexWebSearchProvider({
         tokens,
-        defaultAccount: () => tokens.defaultAccount(),
+        // The search endpoint belongs to the ChatGPT backend: an API-key
+        // account cannot use it, so the first ChatGPT login serves it.
+        defaultAccount: async () => {
+          const accounts = await tokens.list()
+          return (accounts.find(entry => entry.session.apiKey !== true) ?? accounts[0])?.key
+        },
         enabled: () => preferences.toolEnabled('codex', 'web_search'),
         fetchFn: proxiedFetch,
       }))

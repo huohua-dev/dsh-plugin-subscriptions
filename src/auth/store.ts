@@ -30,19 +30,33 @@ export const PROVIDER_IDS: readonly ProviderId[] = [
   'codex', 'claude', 'grok', 'copilot', 'google-ai-ultra', 'kimi', 'glm', 'qwen', 'muse',
 ]
 
-/** Stored ChatGPT/Codex subscription session. */
+/**
+ * Stored ChatGPT/Codex session: a ChatGPT subscription login, or (with
+ * `apiKey`) an imported OpenAI Platform API key.
+ */
 export interface CodexSession {
   accessToken: string
   refreshToken: string
   /** Epoch milliseconds at which the access token expires. */
   expiresAt: number
-  /** `chatgpt_account_id` claim from the id token; sent as the `chatgpt-account-id` header. */
+  /**
+   * `chatgpt_account_id` claim from the id token; sent as the `chatgpt-account-id`
+   * header. An API-key session has no workspace and carries a key digest
+   * (`api-key-…`) here instead, which is never sent.
+   */
   accountId: string
   idToken?: string
   /** User email from the id token, when the token carried it. */
   emailAddress?: string
   /** `chatgpt_plan_type` claim from the id token (e.g. `plus`, `pro`), when present. */
   planType?: string
+  /**
+   * True for an imported OpenAI Platform API key (`sk-proj-…`, `sk-svcacct-…`).
+   * `accessToken` is the key and `refreshToken` mirrors it; nothing refreshes,
+   * requests go to `api.openai.com/v1` instead of the ChatGPT backend, and the
+   * account has no subscription quota to read.
+   */
+  apiKey?: true
 }
 
 /** Stored Claude Pro/Max subscription session. */
@@ -253,6 +267,9 @@ export function accountKeyOf(provider: ProviderId, session: StoredSession): stri
   switch (provider) {
     case 'codex': {
       const codex = session as CodexSession
+      // An API key is keyed by its digest: it has no ChatGPT identity, and
+      // importing the same key again must land on the same entry.
+      if (codex.apiKey === true) return codex.accountId
       const payload = typeof codex.idToken === 'string' ? decodeJwtPayload(codex.idToken) : undefined
       const auth = claimObject(payload?.['https://api.openai.com/auth'])
       const user = nonEmpty(auth?.chatgpt_user_id) ?? nonEmpty(auth?.user_id)

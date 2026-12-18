@@ -1,7 +1,9 @@
 /**
  * ChatGPT/Codex subscription provider: OAuth against auth.openai.com with the
  * Codex CLI client id, and streaming against the ChatGPT backend Responses
- * endpoint.
+ * endpoint. Accounts imported from an OpenAI API key (`sk-proj-…`,
+ * `sk-svcacct-…`) stream against the public Responses API instead (see
+ * `openai-api.ts`).
  */
 
 import { randomUUID } from 'node:crypto'
@@ -18,6 +20,7 @@ import type {
 import { ToolCallId } from '../compat.js'
 import type { CompatibleMessage as Message } from '../compat.js'
 import { decodeJwtPayload } from '../auth/jwt.js'
+import { openAiKeyLabel } from '../auth/openai-key.js'
 import type { FlowSpec } from '../auth/oauth-flow.js'
 import type { CodexSession } from '../auth/store.js'
 import type { ProviderId } from '../auth/store.js'
@@ -42,6 +45,7 @@ import {
   oauthEndpointError,
   OAuthEndpointError,
 } from './common.js'
+import { fetchOpenAiApiModels, isReasoningSummaryRefusal, OPENAI_RESPONSES_URL } from './openai-api.js'
 import { AccountTokenManager, DISCOVERY_TIMEOUT_MS, unionAccountCatalogs } from './accounts.js'
 import type {
   CatalogPersistence,
@@ -199,6 +203,17 @@ export function codexProfileClaims(idToken: string | undefined): CodexProfileCla
     ...typeof email === 'string' && email.length > 0 ? { emailAddress: email } : {},
     ...typeof plan === 'string' && plan.length > 0 ? { planType: plan } : {},
   }
+}
+
+/**
+ * The display name of one Codex account: the login e-mail of a ChatGPT
+ * account (decoded from the id token for sessions stored before the claims
+ * were persisted), or a masked handle of an API key.
+ * @param session - the stored session.
+ */
+export function codexAccountLabel(session: CodexSession): string {
+  if (session.apiKey === true) return openAiKeyLabel(session.accessToken)
+  return session.emailAddress ?? codexProfileClaims(session.idToken).emailAddress ?? session.accountId
 }
 
 /** Build a session from a token response; expires_in wins, JWT exp is the fallback. */
@@ -737,11 +752,16 @@ export function codexWireEffort(effort: string): string {
  * composer Speed toggle, the codex CLI's fast mode) carries
  * `service_tier: priority`; the tier field is omitted entirely otherwise,
  * matching the CLI (it never sends an explicit standard tier).
+ *
+ * `reasoningSummary` false leaves `reasoning.summary` out: an API key whose
+ * OpenAI organization is not verified is refused a summary, and the request
+ * is accepted without one.
  */
 export function codexRequestBody(
   options: GenerateOptions,
   resolved: ResponsesRequestInput,
   fast: boolean,
+  reasoningSummary = true,
 ): Record<string, unknown> {
   return {
     model: options.model,
@@ -754,7 +774,7 @@ export function codexRequestBody(
       ? { tools: toResponsesTools(options.tools, { strict: false }), tool_choice: 'auto', parallel_tool_calls: true }
       : {},
     ...options.reasoningEffort !== undefined
-      ? { reasoning: { effort: codexWireEffort(String(options.reasoningEffort)), summary: 'auto' } }
+      ? { reasoning: { effort: codexWireEffort(String(options.reasoningEffort)), ...reasoningSummary ? { summary: 'auto' } : {} } }
       : {},
     store: false,
     stream: true,
@@ -795,6 +815,13 @@ export class CodexAdapter extends LlmAdapter {
   private readonly invalidatedAccounts = new Set<string>()
   /** Account whose snapshot currently lives in {@link catalog}; cleared on default change. */
   private catalogOwner: string | undefined
+  /**
+   * API-key accounts (by their `api-key-…` digest) whose organization was
+   * refused reasoning summaries; their requests leave the summary out from
+   * then on. In memory only: verifying the organization later lifts it at the
+   * next restart.
+   */
+  private readonly summaryRefused = new Set<string>()
 
   constructor(private readonly options: CodexAdapterOptions) {
     super()
@@ -804,9 +831,61 @@ export class CodexAdapter extends LlmAdapter {
 
   /** Discovery fetcher: resolves the session through the refresh-aware path. */
   private async fetchCatalog(account?: string, signal?: AbortSignal): Promise<DiscoveredModel[]> {
+    const session = await this.options.tokens.session(account)
+    if (session.apiKey === true) {
+      return this.withChatgptMetadata(await fetchOpenAiApiModels(session.accessToken, this.options.fetchFn, signal))
+    }
     const version = this.options.clientVersion ?? await this.options.resolveClientVersion?.()
     signal?.throwIfAborted()
-    return fetchCodexModels(await this.options.tokens.session(account), this.options.fetchFn, signal, version)
+    return fetchCodexModels(session, this.options.fetchFn, signal, version)
+  }
+
+  /**
+   * The fetcher behind the catalog caches. A restricted API key without the
+   * model-read permission (403 on `/v1/models`) can still send requests, so
+   * it lists the built-in catalog instead of failing discovery on every read.
+   * The Settings probe calls {@link fetchCatalog} directly and sees the 403.
+   */
+  private async discoverCatalog(account?: string, signal?: AbortSignal): Promise<DiscoveredModel[]> {
+    try {
+      return await this.fetchCatalog(account, signal)
+    } catch (error: unknown) {
+      if (!(error instanceof OAuthEndpointError && error.status === 403)) throw error
+      if ((await this.options.tokens.peek(account))?.apiKey !== true) throw error
+      return this.withChatgptMetadata(this.options.models.map(model => ({
+        id: model.id,
+        name: model.name ?? model.id,
+        ...model.inputModalities === undefined ? {} : { inputModalities: [...model.inputModalities] },
+      })))
+    }
+  }
+
+  /**
+   * Fill an API-key catalog in from the ChatGPT accounts' last catalogs. The
+   * public model list names ids only; the subscription catalog of the same
+   * model knows its display name, context window, efforts and order. The fast
+   * tier is never borrowed: priority processing on an API key is billed per
+   * token, so this route does not offer it there. Models no ChatGPT catalog
+   * knows keep the built-in defaults and follow the known ones, newest first.
+   */
+  private async withChatgptMetadata(models: readonly DiscoveredModel[]): Promise<DiscoveredModel[]> {
+    const known = new Map<string, DiscoveredModel>()
+    for (const { key, session } of await this.options.tokens.list()) {
+      if (session.apiKey === true) continue
+      for (const model of await (await this.catalogFor(key)).restoreLastKnown() ?? []) {
+        if (!known.has(model.id)) known.set(model.id, model)
+      }
+    }
+    return models
+      .map((model, index) => {
+        const entry = known.get(model.id)
+        if (entry === undefined) return { model, index }
+        const { fastTier: _fastTier, ...metadata } = entry
+        return { model: { ...model, ...metadata, id: model.id }, index }
+      })
+      .sort((a, b) => (a.model.priority ?? Number.MAX_SAFE_INTEGER) - (b.model.priority ?? Number.MAX_SAFE_INTEGER)
+        || a.index - b.index)
+      .map(({ model }) => model)
   }
 
   /** Drop cached catalogs after login/logout so the next list does not reuse a stale plan. */
@@ -926,7 +1005,7 @@ export class CodexAdapter extends LlmAdapter {
       const discovered = await catalog.get(() => discoverOrRetryAuth(
         force => this.options.tokens.session(account, force),
         catalog,
-        () => this.fetchCatalog(account, signal),
+        () => this.discoverCatalog(account, signal),
       ), preferCached)
       return this.listed(provider, discovered)
     } catch (error: unknown) {
@@ -940,10 +1019,10 @@ export class CodexAdapter extends LlmAdapter {
       // the login is revoked server-side. Listing the built-in catalog here
       // would route requests to a dead account and show phantom models.
       if (isDiscoveryAuthFailure(error)) {
-        const who = (await this.options.tokens.peek(account))?.emailAddress ?? account ?? 'default account'
-        this.options.onWarn?.(
-          `codex rejected the login of ${who}; hiding its models until it logs in again (${errorChain(error)})`,
-        )
+        const session = await this.options.tokens.peek(account)
+        this.options.onWarn?.(session?.apiKey === true
+          ? `OpenAI rejected the API key ${codexAccountLabel(session)}; hiding its models until it is imported again (${errorChain(error)})`
+          : `codex rejected the login of ${session?.emailAddress ?? account ?? 'default account'}; hiding its models until it logs in again (${errorChain(error)})`)
         return []
       }
       // A transient failure (network, 5xx, timeout) must not demote a
@@ -982,12 +1061,16 @@ export class CodexAdapter extends LlmAdapter {
    */
   private async discovered(model: string, account?: string): Promise<DiscoveredModel | undefined> {
     if (!this.options.discovery) return undefined
+    // Unscoped lookups ask the ChatGPT catalogs first: they carry the fast
+    // tier and the richest metadata, which an API-key catalog only borrows.
     const accounts = account === undefined
-      ? (await this.options.tokens.list()).map(entry => entry.key)
+      ? (await this.options.tokens.list())
+        .sort((a, b) => Number(a.session.apiKey === true) - Number(b.session.apiKey === true))
+        .map(entry => entry.key)
       : [account]
     return discoverAcrossAccounts(accounts, async account => {
       const catalog = await this.catalogFor(account)
-      const models = await catalog.resolve(() => this.fetchCatalog(account))
+      const models = await catalog.resolve(() => this.discoverCatalog(account))
       return models?.find(entry => entry.id === model)
     })
   }
@@ -1010,7 +1093,7 @@ export class CodexAdapter extends LlmAdapter {
     for (const account of accounts) {
       try {
         const catalog = await this.catalogFor(account)
-        const models = await catalog.resolve(() => this.fetchCatalog(account))
+        const models = await catalog.resolve(() => this.discoverCatalog(account))
         for (const model of models ?? []) {
           if (model.fastTier !== true || seen.has(model.id)) continue
           seen.add(model.id)
@@ -1108,9 +1191,18 @@ export class CodexAdapter extends LlmAdapter {
     try {
       let session = await this.options.tokens.session(account)
       let response = await this.request(options, session, watchdog.signal)
-      if (response.status === 401) {
+      // An API key has nothing to refresh: resending it would only repeat the 401.
+      if (response.status === 401 && session.apiKey !== true) {
         // One forced refresh + retry on an unexpired-but-rejected token.
         session = await this.options.tokens.session(account, true)
+        response = await this.request(options, session, watchdog.signal)
+      }
+      if (response.status === 400 && session.apiKey === true && !this.summaryRefused.has(session.accountId)
+        && isReasoningSummaryRefusal(await response.clone().text().catch(() => ''))) {
+        // An unverified organization may not receive reasoning summaries; the
+        // request itself is fine without one.
+        this.summaryRefused.add(session.accountId)
+        await response.body?.cancel().catch(() => undefined)
         response = await this.request(options, session, watchdog.signal)
       }
       if (!response.ok) {
@@ -1132,14 +1224,19 @@ export class CodexAdapter extends LlmAdapter {
 
   private async request(options: GenerateOptions, session: CodexSession, signal: AbortSignal): Promise<Response> {
     const messages = await resolveImages(projectCodexMessages(options.messages), this.options.resolveAttachments?.(), signal)
-    const fast = this.options.speedFor !== undefined
+    const apiKey = session.apiKey === true
+    // The fast tier is the subscription's fast mode. On an API key the same
+    // field is priority processing billed per token, so it is never sent there.
+    const fast = !apiKey && this.options.speedFor !== undefined
       && await this.options.speedFor(options.sessionId, options.model)
-    const body = codexRequestBody(options, toResponsesInput(messages, options.system), fast)
-    return proxiedFetch(CODEX_API_URL, {
+    const summary = !(apiKey && this.summaryRefused.has(session.accountId))
+    const body = codexRequestBody(options, toResponsesInput(messages, options.system), fast, summary)
+    return proxiedFetch(apiKey ? OPENAI_RESPONSES_URL : CODEX_API_URL, {
       method: 'POST',
       headers: {
         'authorization': `Bearer ${session.accessToken}`,
-        'chatgpt-account-id': session.accountId,
+        // An API key has no ChatGPT workspace; its `accountId` is a local digest.
+        ...apiKey ? {} : { 'chatgpt-account-id': session.accountId },
         'originator': 'codex_cli_rs',
         'session-id': deterministicSessionId(options.sessionId),
         'accept': 'text/event-stream',

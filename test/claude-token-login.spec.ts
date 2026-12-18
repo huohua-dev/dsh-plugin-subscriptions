@@ -217,7 +217,9 @@ test('a paste that is not a usable token is turned away before Anthropic is aske
       return true
     })
   }
-  await assert.rejects(controller.importToken('codex', TOKEN), /only supported for claude/)
+  // Codex imports OpenAI API keys now (codex-api-key.spec); a provider with no import at all refuses.
+  await assert.rejects(controller.importToken('grok', TOKEN), /only supported for claude and codex/)
+  await assert.rejects(controller.importToken('codex', TOKEN), /no OpenAI API key found/)
   assert.deepEqual(controller.asked, [], 'no request left for any of them')
   assert.equal((await listAccounts('claude')).length, 0)
 }))
@@ -387,8 +389,11 @@ test('auth RPC: importToken validates its payload and names what it cannot use',
   const apiKey = failureOf(await handler('importToken', { provider: 'claude', token: 'sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv' }, signal))
   assert.equal(apiKey.code, 'bad-request')
   assert.match(apiKey.message, /API key/)
-  const notClaude = failureOf(await handler('importToken', { provider: 'codex', token: TOKEN }, signal))
-  assert.match(notClaude.message, /only supported for claude/)
+  const notClaude = failureOf(await handler('importToken', { provider: 'grok', token: TOKEN }, signal))
+  assert.match(notClaude.message, /only supported for claude and codex/)
+  const claudeTokenForCodex = failureOf(await handler('importToken', { provider: 'codex', token: TOKEN }, signal))
+  assert.equal(claudeTokenForCodex.code, 'bad-request')
+  assert.match(claudeTokenForCodex.message, /no OpenAI API key found/)
   const noToken = failureOf(await handler('importToken', { provider: 'claude', token: 'hello' }, signal))
   assert.match(noToken.message, /no Claude token found/)
 

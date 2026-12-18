@@ -33,7 +33,7 @@ pnpm test           # 重新生成 lib-test/ 并运行测试
 
 ## 离线 Playwright UI 回归脚本
 
-`test/*-browser.mjs` 下包含 9 个独立的浏览器回归脚本，直接通过已安装的 `rolldown` 实时打包 React 测试夹具并驱动无头 Chromium，全程离线运行（无需运行中的 DSH 服务，也不依赖真实账号或凭据）。
+`test/*-browser.mjs` 下包含 10 个独立的浏览器回归脚本，直接通过已安装的 `rolldown` 实时打包 React 测试夹具并驱动无头 Chromium，全程离线运行（无需运行中的 DSH 服务，也不依赖真实账号或凭据）。
 
 DSH 0.3 将界面组件放在浏览器入口中。单元测试与浏览器测试通过 `test/host-primitives.cjs` 加载 DSH 发布的组件，插件运行时由宿主提供这些组件。
 
@@ -67,6 +67,9 @@ PLAYWRIGHT_PATH=/path/to/playwright node test/compact-quota-browser.mjs
 
 # 9. 点击刷新额度、请求合并与失败恢复
 PLAYWRIGHT_PATH=/path/to/playwright node test/subscription-usage-refresh-browser.mjs
+
+# 10. Codex 导入 OpenAI API Key 表单（密钥不明文显示、拒绝原因、API Key 标记、无额度说明）
+PLAYWRIGHT_PATH=/path/to/playwright node test/codex-api-key-browser.mjs
 
 ```
 

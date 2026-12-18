@@ -79,6 +79,8 @@ export interface AccountStatus {
     plan?: string;
     /** True for a Claude account made from a pasted token: it cannot refresh and may not read usage. */
     staticToken?: true;
+    /** True for a Codex account imported from an OpenAI API key: billed per token, no expiry, no quota. */
+    apiKey?: true;
     /** Whether direct (non-pool) routes serve this account. */
     isDefault: boolean;
     /** Qwen only: whether a live console session for quota reads is linked. */
@@ -238,16 +240,18 @@ export interface AuthController {
     saveKey(provider: ProviderId, key: string): Promise<void>;
     /**
      * Feed a pasted callback URL or bare code into the pending attempt. A Claude
-     * paste that holds an `sk-ant-…` token is imported instead (see
-     * {@link AuthController.importToken}), attempt or not.
+     * paste that holds an `sk-ant-…` token, or a Codex paste that holds an
+     * OpenAI API key, is imported instead (see {@link AuthController.importToken}),
+     * attempt or not.
      * @throws when no attempt is pending or the input is unusable.
      */
     manual(provider: ProviderId, input: string): Promise<void>;
     /**
-     * Store a pasted access token as an account, no browser attempt involved.
-     * Claude only: the token is the `sk-ant-oat…` one `claude setup-token` prints.
+     * Store a pasted credential as an account, no browser attempt involved:
+     * for Claude the `sk-ant-oat…` token `claude setup-token` prints, for Codex
+     * an OpenAI API key (`sk-proj-…`, `sk-svcacct-…`).
      * @returns the stored account's key.
-     * @throws when the paste holds no usable token or Anthropic refuses it.
+     * @throws when the paste holds no usable credential or the provider refuses it.
      */
     importToken?(provider: ProviderId, input: string): Promise<{
         account: string;

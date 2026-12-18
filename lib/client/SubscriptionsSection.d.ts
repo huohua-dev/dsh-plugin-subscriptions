@@ -17,6 +17,8 @@ export interface AccountStatus {
     plan?: string;
     /** A Claude account made from a pasted token: it cannot refresh and may not read usage. */
     staticToken?: boolean;
+    /** A Codex account imported from an OpenAI API key: billed per token, no expiry, no quota. */
+    apiKey?: boolean;
     isDefault: boolean;
     /** Qwen only: whether this account has a live console session for quota. */
     quotaLinked?: boolean;

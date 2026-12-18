@@ -5,6 +5,8 @@ interface ImageSession {
     accessToken: string;
     refreshToken: string;
     expiresAt: number;
+    /** A Codex account imported from an OpenAI API key: billed per image, so tried after subscriptions. */
+    apiKey?: true;
 }
 export interface ImageAccountRequest<S extends ImageSession> {
     provider: ImageProvider;

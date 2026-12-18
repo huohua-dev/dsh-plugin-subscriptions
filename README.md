@@ -73,7 +73,7 @@ The `video_generate` tool plays generated MP4 clips inline:
 
 | Route | Subscription | Models & Auth | Usage Telemetry |
 |-------|--------------|---------------|-----------------|
-| `codex` | ChatGPT Plus / Pro | Live catalog from `chatgpt.com/backend-api/codex/models`; browser OAuth | 5-hour, weekly, per-model weekly windows, plan & credits (`wham/usage`) |
+| `codex` | ChatGPT Plus / Pro (or an OpenAI API key) | Live catalog from `chatgpt.com/backend-api/codex/models`; browser OAuth, or an imported `sk-proj-…` / `sk-svcacct-…` key served by `api.openai.com` | 5-hour, weekly, per-model weekly windows, plan & credits (`wham/usage`) |
 | `claude` | Claude Pro / Max | Live catalog from `api.anthropic.com/v1/models`; Claude Code credential import or browser OAuth | 5-hour, weekly & per-model weekly windows (`api.anthropic.com/api/oauth/usage`) |
 | `grok` | X Premium (xAI) | Live chat catalog from `api.x.ai/v1/models` + Grok CLI reasoning efforts & context tiers; browser OAuth | Shared weekly pool & tier (`cli-chat-proxy.grok.com/v1/billing`) |
 | `copilot` | GitHub Copilot | Live catalog from `api.githubcopilot.com/models` (`/chat/completions` & `/responses`); GitHub OAuth device flow | Not exposed by Copilot |
@@ -155,6 +155,7 @@ Restart `dsh web` after updating so the new version loads.
    - **Qwen** uses an API key from 千问AI平台. To see quota, select **Log in for quota** on that account's row.
    - **Muse Code** shows a code to confirm on the opened `auth.meta.com` page.
    - **Claude** can also take a ready-made `claude setup-token` token: see [Import a Claude token](docs/fork.md#import-a-claude-token).
+   - **Codex** can also take an OpenAI API key (`sk-proj-…` / `sk-svcacct-…`), billed per token through `api.openai.com`: see [Import an OpenAI API key](docs/fork.md#import-an-openai-api-key-codex).
 3. In any session, open the model picker (`/model`) and select a model under your connected subscription. Logged-out providers stay out of the picker and direct requests fail cleanly with `MISSING_CREDENTIAL`.
 
 ### Multiple accounts & model pools
@@ -252,7 +253,7 @@ An optional per-plugin override remains available in **Settings → Subscription
 - [Usage Tracking & Dashboard](docs/usage-tracking.md) — Usage Dashboard storage, quota-cycle tracking, status-bar badge caching & multi-process durability
 - [Image Account Scheduling](docs/image-account-pool.md) — multi-account failover for `image_generate` (generation & editing)
 - [Development Guide](docs/development.md) — DSH compatibility policy, build/test/Playwright regression scripts, repository layout & release workflow
-- [Fork notes](docs/fork.md) — Meta Muse Code, Claude token import, per-account proxies, and the prebuilt `dist` branch
+- [Fork notes](docs/fork.md) — Meta Muse Code, Claude token import, Codex OpenAI API key import, per-account proxies, and the prebuilt `dist` branch
 
 ## Develop
 

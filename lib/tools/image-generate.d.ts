@@ -11,6 +11,8 @@
  * logged out the other serves as fallback (`grok` is grok-imagine-image-2.0
  * via `api.x.ai/v1/images/generations` with `response_format: 'b64_json'`).
  * Both answer the OpenAI images shape (`data[].b64_json`).
+ * A Codex account imported from an OpenAI API key sends the same request to
+ * the public images API (`api.openai.com/v1/images/…`), billed per image.
  */
 import type { AttachmentStore } from '@deepseek-ai/dsh-attachment';
 import type { LlmRuntime } from '@deepseek-ai/dsh-llm';

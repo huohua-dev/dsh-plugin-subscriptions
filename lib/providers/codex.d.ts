@@ -1,7 +1,9 @@
 /**
  * ChatGPT/Codex subscription provider: OAuth against auth.openai.com with the
  * Codex CLI client id, and streaming against the ChatGPT backend Responses
- * endpoint.
+ * endpoint. Accounts imported from an OpenAI API key (`sk-proj-…`,
+ * `sk-svcacct-…`) stream against the public Responses API instead (see
+ * `openai-api.ts`).
  */
 import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import type { GenerateOptions, LlmModelInfo, LlmProviderInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm';
@@ -57,6 +59,13 @@ export interface CodexProfileClaims {
  * @returns whichever claims the token carried; empty when undecodable.
  */
 export declare function codexProfileClaims(idToken: string | undefined): CodexProfileClaims;
+/**
+ * The display name of one Codex account: the login e-mail of a ChatGPT
+ * account (decoded from the id token for sessions stored before the claims
+ * were persisted), or a masked handle of an API key.
+ * @param session - the stored session.
+ */
+export declare function codexAccountLabel(session: CodexSession): string;
 /**
  * Exchange an authorization code for a codex session (form-encoded grant).
  * @param code - the authorization code from the callback.
@@ -193,8 +202,12 @@ export declare function codexWireEffort(effort: string): string;
  * composer Speed toggle, the codex CLI's fast mode) carries
  * `service_tier: priority`; the tier field is omitted entirely otherwise,
  * matching the CLI (it never sends an explicit standard tier).
+ *
+ * `reasoningSummary` false leaves `reasoning.summary` out: an API key whose
+ * OpenAI organization is not verified is refused a summary, and the request
+ * is accepted without one.
  */
-export declare function codexRequestBody(options: GenerateOptions, resolved: ResponsesRequestInput, fast: boolean): Record<string, unknown>;
+export declare function codexRequestBody(options: GenerateOptions, resolved: ResponsesRequestInput, fast: boolean, reasoningSummary?: boolean): Record<string, unknown>;
 /** Adapt the current harness's first-class tool messages at the Codex boundary. */
 export declare function projectCodexMessages(messages: readonly Message[]): Message[];
 /** Codex wire adapter: one instance serves the `codex` provider route. */
@@ -207,9 +220,32 @@ export declare class CodexAdapter extends LlmAdapter {
     private readonly invalidatedAccounts;
     /** Account whose snapshot currently lives in {@link catalog}; cleared on default change. */
     private catalogOwner;
+    /**
+     * API-key accounts (by their `api-key-…` digest) whose organization was
+     * refused reasoning summaries; their requests leave the summary out from
+     * then on. In memory only: verifying the organization later lifts it at the
+     * next restart.
+     */
+    private readonly summaryRefused;
     constructor(options: CodexAdapterOptions);
     /** Discovery fetcher: resolves the session through the refresh-aware path. */
     private fetchCatalog;
+    /**
+     * The fetcher behind the catalog caches. A restricted API key without the
+     * model-read permission (403 on `/v1/models`) can still send requests, so
+     * it lists the built-in catalog instead of failing discovery on every read.
+     * The Settings probe calls {@link fetchCatalog} directly and sees the 403.
+     */
+    private discoverCatalog;
+    /**
+     * Fill an API-key catalog in from the ChatGPT accounts' last catalogs. The
+     * public model list names ids only; the subscription catalog of the same
+     * model knows its display name, context window, efforts and order. The fast
+     * tier is never borrowed: priority processing on an API key is billed per
+     * token, so this route does not offer it there. Models no ChatGPT catalog
+     * knows keep the built-in defaults and follow the known ones, newest first.
+     */
+    private withChatgptMetadata;
     /** Drop cached catalogs after login/logout so the next list does not reuse a stale plan. */
     clearAccountCatalog(account?: string): void;
     /** Default and secondary accounts each seed their own persisted catalog. */

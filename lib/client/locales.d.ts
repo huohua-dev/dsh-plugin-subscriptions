@@ -128,6 +128,12 @@ export declare const en: {
     accountTokenBadge: string;
     accountTokenHint: string;
     usageTokenUnsupported: string;
+    addAccountApiKey: string;
+    apiKeyImportHint: string;
+    apiKeyImportPlaceholder: string;
+    accountApiKeyBadge: string;
+    accountApiKeyHint: string;
+    usageApiKeyUnsupported: string;
     addAccountHint: string;
     login: string;
     cancel: string;
@@ -136,6 +142,8 @@ export declare const en: {
     manualSummary: string;
     manualPlaceholder: string;
     manualSummaryClaude: string;
+    manualSummaryCodex: string;
+    manualPlaceholderCodex: string;
     manualPlaceholderClaude: string;
     submit: string;
     loginMissingUrl: string;
@@ -590,6 +598,12 @@ export declare const zh: {
     accountTokenBadge: string;
     accountTokenHint: string;
     usageTokenUnsupported: string;
+    addAccountApiKey: string;
+    apiKeyImportHint: string;
+    apiKeyImportPlaceholder: string;
+    accountApiKeyBadge: string;
+    accountApiKeyHint: string;
+    usageApiKeyUnsupported: string;
     addAccountHint: string;
     login: string;
     cancel: string;
@@ -599,6 +613,8 @@ export declare const zh: {
     manualPlaceholder: string;
     manualSummaryClaude: string;
     manualPlaceholderClaude: string;
+    manualSummaryCodex: string;
+    manualPlaceholderCodex: string;
     submit: string;
     loginMissingUrl: string;
     deviceCodePrompt: string;

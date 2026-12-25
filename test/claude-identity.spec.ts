@@ -269,8 +269,9 @@ test('claudeRequestBody ends on a user turn unless the harness chose prefill', (
     { role: 'user', content: [{ type: 'text', text: 'go' }] },
     { role: 'assistant', content: [{ type: 'text', text: 'partial' }] },
   ]
+  // Claude 4.6 and later refuse a prefill, so it is only sent to a model that takes one.
   const kept = claudeRequestBody(
-    { provider: 'claude', model: 'claude-opus-5', messages: [] },
+    { provider: 'claude', model: 'claude-opus-4-5-20251101', messages: [] },
     prefill,
     32_000,
   )

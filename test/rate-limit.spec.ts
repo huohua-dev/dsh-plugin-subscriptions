@@ -9,7 +9,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { httpLlmError } from '../src/providers/common.js'
 import { anthropicFailure } from '../src/translate/anthropic.js'
-import { LlmRuntime } from '@deepseek-ai/dsh-llm'
+import { LlmRuntime, MessageId } from '@deepseek-ai/dsh-llm'
+import type { Message } from '@deepseek-ai/dsh-llm'
 import { Context } from '@deepseek-ai/cordis'
 import { PoolAdapter } from '../src/providers/pool.js'
 import { PoolHealthRegistry } from '../src/providers/pool-health.js'
@@ -245,10 +246,12 @@ test('Claude exhausted subscription reaches runtime as non-retryable QUOTA on fi
   })
   const runtime = new LlmRuntime(new Context())
   const dispose = runtime.registerAdapter(['claude'], pool)
+  // A request without any content is refused before it is sent.
+  const messages: Message[] = [{ id: MessageId('u0'), role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }]
   try {
     for (let attempt = 0; attempt < 2; attempt++) {
       let seen = false
-      for await (const chunk of runtime.stream({ provider: 'claude', model: 'claude-opus-5', messages: [] })) {
+      for await (const chunk of runtime.stream({ provider: 'claude', model: 'claude-opus-5', messages })) {
         if (chunk.type !== 'finish' || chunk.reason.kind !== 'error') continue
         seen = true
         assert.equal(chunk.reason.failure.code, 'QUOTA')

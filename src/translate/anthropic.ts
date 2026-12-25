@@ -22,6 +22,7 @@ import type {
   ToolSchema,
 } from '@deepseek-ai/dsh-llm'
 import { parseSse } from './sse.js'
+import { toolResultImagesLabel } from './resolved.js'
 import type { ResolvedToolResultBlock, TranslatableBlock, TranslatableMessage } from './resolved.js'
 
 /** The existing Claude system identity block, before the conversation's instructions. */
@@ -176,6 +177,24 @@ function isThinkingBlock(block: Record<string, unknown>): boolean {
 }
 
 /**
+ * Whether text holds nothing but whitespace, or nothing at all.
+ *
+ * Blank system, user and assistant text is never sent: it says nothing, and
+ * the Messages API refuses the whole request over it (HTTP 400: "text content
+ * blocks must be non-empty", "text content blocks must contain non-whitespace
+ * text"). A tool result is data, not something said, and follows its own rule
+ * ({@link toolResultContent}).
+ */
+function isBlankText(text: string): boolean {
+  return text.trim().length === 0
+}
+
+/** Whether Anthropic accepts a `cache_control` on a wire block; it rejects thinking and empty text (HTTP 400). */
+function canCarryCacheMark(block: Record<string, unknown>): boolean {
+  return !isThinkingBlock(block) && !(block.type === 'text' && isBlankText(String(block.text)))
+}
+
+/**
  * Digest of the request-level part of every thinking block's prefix: the
  * `system` blocks, and the `tools` compared as a set (their order does not
  * matter to the check), without cache markers.
@@ -324,6 +343,9 @@ function replayHistory(messages: readonly TranslatableMessage[], replay: Thinkin
     let predecessor: string | null | undefined = binding.prev
     const slots = new Map<number, number>()
     for (const [position, block] of message.content.entries()) {
+      // Blank text is not sent, so thinking produced after it no longer has the
+      // prefix it was signed with.
+      if (block.type === 'text' && isBlankText(block.text)) break
       if (block.type !== 'reasoning') continue
       const entry = entries[position] as Record<string, unknown> | null | undefined
       let wire: Record<string, unknown> | undefined
@@ -403,12 +425,27 @@ export function isRefusedThinkingError(error: LlmError): boolean {
 /** The messages to send, plus the binding the response to them must record. */
 export interface AnthropicMessagesAssembly {
   messages: AnthropicMessage[]
+  /**
+   * Indexes of the stored messages with at least one block in {@link messages};
+   * a leading system message is never one. Blocks that request repair adds or
+   * rewrites, all of them on the user side, count for no stored message.
+   */
+  sent: ReadonlySet<number>
   binding: ThinkingBinding
   /** How many thinking / redacted_thinking blocks are replayed. */
   replayedThinking: number
 }
 
-/** Preserve native image blocks, retaining the existing text-only wire shape. */
+/**
+ * Preserve native image blocks, retaining the existing text-only wire shape.
+ *
+ * On a successful result, whitespace is part of what the tool returned and is
+ * sent verbatim; the API accepts it here, also as a text block of its own
+ * beside an image. Only zero-length text, which has nothing to preserve, gets
+ * no block. A failed result does not send its text through this shape: see
+ * {@link toolResultBlocks}, which replaces blank failed text with a fixed
+ * sentence and moves images outside the `tool_result`.
+ */
 function toolResultContent(block: ResolvedToolResultBlock): string | Record<string, unknown>[] {
   if (!block.content.some(part => part.type === 'image' && 'dataBase64' in part)) {
     return block.content.map(part => (part.type === 'text' ? part.text : '')).join('')
@@ -421,6 +458,56 @@ function toolResultContent(block: ResolvedToolResultBlock): string | Record<stri
     }
   }
   return content
+}
+
+/**
+ * Sent as the text of a failed tool result that has none, or only whitespace,
+ * when the request is built. That is after `resolveImages`, which adds a
+ * reference line to every image: a stored result of only images has that line
+ * as its text and does not get this one. Requests already sent depend on this
+ * exact text: a change rewrites the cached prefix.
+ */
+const EMPTY_ERROR_RESULT_TEXT = 'The tool call failed. No text is available from its result.'
+
+/**
+ * Put between the text blocks of a failed tool result, which are sent as one
+ * string. A tool can store its error message and its output as separate blocks
+ * without a line break at the end of either. Requests already sent depend on
+ * this exact separator: a change rewrites the cached prefix.
+ */
+const ERROR_RESULT_TEXT_SEPARATOR = '\n'
+
+/**
+ * The wire blocks one tool result is sent as.
+ *
+ * The Messages API accepts only text in a failed result, and requires some
+ * (HTTP 400: "all content must be type `text` if `is_error` is true", "content
+ * cannot be empty if `is_error` is true"). Whether it accepts a text block of
+ * only whitespace there is not known, so the text of a failed result is sent
+ * as one string, which is never blank. Its images follow it in the same user
+ * message, under the label `withToolResultImages` uses on wires whose tool
+ * results are always text; {@link leadWithToolResults} then moves them behind
+ * every result of the turn. A successful result keeps its images inside.
+ * @param block - the tool result with resolved images.
+ * @param toolUseId - the wire id of the call it answers.
+ * @returns the `tool_result` block, then any images sent outside it.
+ */
+function toolResultBlocks(block: ResolvedToolResultBlock, toolUseId: string): Record<string, unknown>[] {
+  const content = toolResultContent(block)
+  if (block.isError !== true) return [{ type: 'tool_result', tool_use_id: toolUseId, content }]
+  const text = block.content
+    .flatMap(part => part.type === 'text' && part.text.length > 0 ? [part.text] : [])
+    .join(ERROR_RESULT_TEXT_SEPARATOR)
+  const images = typeof content === 'string' ? [] : content.filter(part => part.type === 'image')
+  return [
+    {
+      type: 'tool_result',
+      tool_use_id: toolUseId,
+      content: text.trim().length > 0 ? text : EMPTY_ERROR_RESULT_TEXT,
+      is_error: true,
+    },
+    ...images.length > 0 ? [{ type: 'text', text: toolResultImagesLabel(toolUseId) }, ...images] : [],
+  ]
 }
 
 /** Parse a tool call's raw JSON arguments into Anthropic's object-shaped `input`. */
@@ -598,6 +685,8 @@ export function assembleAnthropicMessages(
   /** Placeholder object of each candidate, so the final position is known before choosing. */
   const placeholders = new Map<Record<string, unknown>, number>()
   const responseStarts = new Map<Record<string, unknown>, number>()
+  /** Stored message index of each block, so what was sent can be read off the final messages. */
+  const origins = new Map<Record<string, unknown>, number>()
   const start = conversationStart(messages)
   for (const [index, message] of messages.entries()) {
     // A leading system message is an opening instruction; toAnthropicSystem
@@ -609,12 +698,13 @@ export function assembleAnthropicMessages(
     if (message.role === 'tool') {
       const id = toolMessageCallId(message)
       if (id === undefined) throw new LlmError('tool result has no call id', 'INVALID_REQUEST')
-      blocks.push({
-        type: 'tool_result',
-        tool_use_id: toolId(id),
-        content: toolResultContent({ type: 'tool-result', toolCallId: ToolCallId(id), content: message.content }),
-        ...message.isError === true ? { is_error: true } : {},
-      })
+      blocks.push(...toolResultBlocks({
+        type: 'tool-result',
+        toolCallId: ToolCallId(id),
+        content: message.content,
+        ...message.isError === undefined ? {} : { isError: message.isError },
+      }, toolId(id)))
+      for (const block of blocks) origins.set(block, index)
       const last = out[out.length - 1]
       if (last?.role === 'user') last.content.push(...blocks)
       else out.push({ role: 'user', content: blocks })
@@ -633,8 +723,9 @@ export function assembleAnthropicMessages(
           break
         }
         case 'text':
-          // Anthropic rejects text blocks without non-whitespace text.
-          if (block.text.trim().length === 0) break
+          // Other providers store a response that only calls tools with an
+          // empty text block beside the call.
+          if (isBlankText(block.text)) break
           blocks.push({
             type: 'text',
             text: message.role === 'system'
@@ -654,12 +745,7 @@ export function assembleAnthropicMessages(
             : { type: 'text', text: `[tool call ${block.name}: ${block.arguments}]` })
           break
         case 'tool-result':
-          blocks.push({
-            type: 'tool_result',
-            tool_use_id: toolId(String(block.toolCallId)),
-            content: toolResultContent(block),
-            ...block.isError === true ? { is_error: true } : {},
-          })
+          blocks.push(...toolResultBlocks(block, toolId(String(block.toolCallId))))
           break
         case 'image':
           if ('dataBase64' in block) {
@@ -677,6 +763,7 @@ export function assembleAnthropicMessages(
       }
     }
     if (blocks.length === 0) continue
+    for (const block of blocks) origins.set(block, index)
     const response = history.responseOf.get(index)
     if (response !== undefined) responseStarts.set(blocks[0]!, response)
     const last = out[out.length - 1]
@@ -727,12 +814,15 @@ export function assembleAnthropicMessages(
   }
   let prev: string | null = null
   let replayed = 0
+  const sent = new Set<number>()
   const finalMessages: AnthropicMessage[] = working.map(message => ({
     role: message.role,
     content: message.content.flatMap(block => {
       const candidate = placeholders.get(block)
+      if (candidate !== undefined && !chosen.has(candidate)) return []
+      const origin = origins.get(block)
+      if (origin !== undefined) sent.add(origin)
       if (candidate === undefined) return [block]
-      if (!chosen.has(candidate)) return []
       replayed += 1
       prev = history.candidates[candidate]!.digest
       return [history.candidates[candidate]!.block]
@@ -740,6 +830,7 @@ export function assembleAnthropicMessages(
   }))
   return {
     messages: finalMessages,
+    sent,
     binding: {
       prefix: prefixDigest(hash),
       prev: replay?.disabled === true ? null : prev,
@@ -844,9 +935,10 @@ function unknownToolOutcome(id: string): Record<string, unknown> {
  * Marks are counted across the flattened block sequence, not per message,
  * because the lookback window Anthropic walks counts blocks the same way.
  *
- * Anthropic rejects a `cache_control` on a `thinking` or `redacted_thinking`
- * block (HTTP 400), so a mark that would land on one moves to the nearest
- * earlier block that can carry it, without counting the same marker twice.
+ * Anthropic rejects a `cache_control` on a `thinking`, `redacted_thinking` or
+ * empty text block (HTTP 400), so a mark that would land on one moves to the
+ * nearest earlier block that can carry it; the prefix it caches still includes
+ * the skipped block, which the next mark's lookback spans either way.
  * @param messages - assembled Anthropic messages, marked in place.
  * @param ttl - cache lifetime for every mark; defaults to five minutes. The
  * tools+system anchor is always 1h, so a 5m or 1h mark here never follows a
@@ -864,7 +956,7 @@ export function markMessageCache(
   let floor = blocks.length
   for (let mark = 0; mark < marks; mark++) {
     let at = Math.min(blocks.length - 1 - mark * CACHE_BLOCK_STRIDE, floor - 1)
-    while (at >= 0 && isThinkingBlock(blocks[at])) at -= 1
+    while (at >= 0 && !canCarryCacheMark(blocks[at])) at -= 1
     if (at < 0) return
     blocks[at].cache_control = cacheControl(ttl)
     floor = at
@@ -875,12 +967,11 @@ export function markMessageCache(
  * Build the Anthropic `system` array: the mandatory Claude Code identity
  * block, then the explicit system prompt, then any system-role messages.
  *
- * Text without non-whitespace content is left out: Anthropic rejects such a
- * block (`system: text content blocks must be non-empty`), and the harness
- * keeps an empty block for a prompt section that once had text and now renders
- * to nothing — an MCP server whose instructions disappeared with its
- * connection, for one. That block stays in the session's system message, so
- * forwarding it would fail every later request of the session.
+ * Blank text is left out. DSH records a withdrawn prompt section as a text
+ * block with empty text and leaves dropping it to the adapter; Anthropic
+ * rejects the `cache_control` the last block carries when its text is empty
+ * (HTTP 400). Other text is sent verbatim. The identity block is never blank,
+ * so there is always a block to mark.
  * @param system - explicit system prompt, when set.
  * @param messages - conversation messages; the system-role text preceding the
  * conversation is appended, and a later one is left to {@link toAnthropicMessages}.
@@ -890,14 +981,14 @@ export function toAnthropicSystem(
   system?: string,
   messages?: readonly TranslatableMessage[],
 ): Record<string, unknown>[] {
-  const blocks: Record<string, unknown>[] = [{ type: 'text', text: CLAUDE_CODE_IDENTITY }]
-  if (system !== undefined && system.trim().length > 0) blocks.push({ type: 'text', text: system })
+  const texts = [CLAUDE_CODE_IDENTITY, system ?? '']
   const history = messages ?? []
   for (const message of history.slice(0, conversationStart(history))) {
     for (const block of message.content) {
-      if (block.type === 'text' && block.text.trim().length > 0) blocks.push({ type: 'text', text: block.text })
+      if (block.type === 'text') texts.push(block.text)
     }
   }
+  const blocks: Record<string, unknown>[] = texts.filter(text => !isBlankText(text)).map(text => ({ type: 'text', text }))
   // `tools` renders ahead of `system`, so this one marker caches both. It is
   // deliberately separate from the message marks: a tool_choice or thinking
   // change invalidates the messages tier only, and this entry survives it.

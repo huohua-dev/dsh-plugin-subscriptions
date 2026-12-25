@@ -11,14 +11,13 @@
  * 'settings.subscriptions' namespace. Buttons and inputs take the
  * native settings vocabulary with shared, scoped control states.
  */
-import { creditBalanceText, quotaPercent, quotaText, UsageFreshness, useQuotaClock } from './quota-display.js'
+import { creditBalanceText, GoogleModelUsage, quotaIsStale, quotaPercent, quotaText, UsageFreshness, useQuotaClock } from './quota-display.js'
 import { useQuotaDisplayMode } from './usage-badge-preferences.js'
 import { readUsageCache, subscribeUsage } from './usage-cache.js'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ProviderId } from '../auth/store.js'
-import type { TrackedProvider } from '../usage/constants.js'
 import type { GoogleOAuthView } from '../auth/rpc.js'
 import { en } from './locales.js'
 import {
@@ -38,7 +37,7 @@ import { providerSettingsCss } from './provider-settings-styles.js'
 import { UsageBadgeDisplaySetting } from './UsageBadgeDisplaySetting.js'
 import { PoolCooldownSetting } from './PoolCooldownSetting.js'
 import type { SubscriptionsKey } from './locales.js'
-import type { UsageWindow } from '../providers/common.js'
+import type { ProviderUsage as ProviderUsageSnapshot, UsageWindow } from '../providers/common.js'
 import { usageWindowLabel } from './usage-format.js'
 export type { UsageWindow } from '../providers/common.js'
 
@@ -56,7 +55,7 @@ const MODEL_FILTER_THRESHOLD = 8
 
 /** Subscription provider ids, fixed by the node half's OAuth adapters. */
 export type SubscriptionProvider = ProviderId
-export type UsageProvider = TrackedProvider
+export type UsageProvider = Exclude<SubscriptionProvider, 'copilot'>
 
 /** One logged-in account as answered by the `status` endpoint. */
 export interface AccountStatus {
@@ -129,6 +128,7 @@ export interface ProviderUsage {
 
   supported: boolean
   windows?: UsageWindow[]
+  googleModelUsages?: ProviderUsageSnapshot['googleModelUsages']
   plan?: string
   /** Remaining purchased Codex credits from `wham/usage`, when disclosed. */
   credits?: CreditBalance
@@ -154,11 +154,22 @@ export interface ModelDefaultsCatalog {
 
 /** `proxyGet` endpoint value: the node half owns this shape (no secrets). */
 export interface ProxyConfigView {
+  mode: 'off' | 'manual' | 'auto'
   enabled: boolean
   url: string
   username?: string
   passwordSet: boolean
   bypass: string[]
+  /** The proxy actually in force after resolving `mode` (`auto` asks the OS). */
+  effectiveUrl?: string
+  /** The system proxy as last detected, present in `auto` mode. */
+  system?: {
+    found: boolean
+    url?: string
+    bypass: string[]
+    source: 'macos-scutil' | 'windows-registry' | 'env' | 'none'
+    error?: string
+  }
   error?: string
 }
 
@@ -540,8 +551,8 @@ export function usageBarColor(usedPercent: number): string {
   return 'var(--dsw-alias-state-success-primary)'
 }
 
-function proxySummary({ enabled, url, error }: ProxyConfigView): NonNullable<SettingsPreview['proxy']> {
-  return { enabled, url, ...(error === undefined ? {} : { error }) }
+function proxySummary({ mode, enabled, url, effectiveUrl, error }: ProxyConfigView): NonNullable<SettingsPreview['proxy']> {
+  return { mode, enabled, url, ...(effectiveUrl === undefined ? {} : { effectiveUrl }), ...(error === undefined ? {} : { error }) }
 }
 
 /** One-line status text of the proxy config card. */
@@ -553,6 +564,11 @@ function proxyStatusText(
   if (loadError !== undefined) return t('proxyLoadFailed', { message: loadError })
   if (proxy === undefined) return t('proxyLoading')
   if (proxy.error !== undefined) return t('proxyStatusError', { message: proxy.error })
+  if (proxy.mode === 'auto') {
+    return proxy.effectiveUrl === undefined
+      ? t('proxyStatusAutoMissing')
+      : t('proxyStatusAuto', { url: proxy.effectiveUrl })
+  }
   if (proxy.enabled) return t('proxyStatusEnabled', { url: proxy.url })
   return t('proxyStatusNone')
 }
@@ -694,7 +710,7 @@ export function AccountAuthActions({ provider, account, busy, t, onQuotaLogin, o
 interface SettingsPreview {
   key: number
   providers?: StatusResponse['providers']
-  proxy?: Pick<ProxyConfigView, 'enabled' | 'url' | 'error'>
+  proxy?: Pick<ProxyConfigView, 'mode' | 'enabled' | 'url' | 'effectiveUrl' | 'error'>
 }
 
 // The last displayable response belongs to this connection, in browser memory only.
@@ -829,6 +845,7 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
   const [proxyOpen, setProxyOpen] = useState(false)
   const [managedProvider, setManagedProvider] = useState<{ id: SubscriptionProvider; name: string }>()
   const [proxyEnabled, setProxyEnabled] = useState(false)
+  const [proxyAuto, setProxyAuto] = useState(false)
   const [proxyUrl, setProxyUrl] = useState('')
   const [proxyUsername, setProxyUsername] = useState('')
   const [proxyPassword, setProxyPassword] = useState('')
@@ -1039,7 +1056,6 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
     const live = new Set<string>()
     const retried = linkedUsageRetries.current
     for (const { id } of PROVIDERS) {
-      if (id === 'google-ai-ultra') continue
       for (const account of statuses[id]?.accounts ?? []) {
         const key = `${id}:${account.key}`
         live.add(key)
@@ -1234,6 +1250,7 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
 
   const openProxyDialog = useCallback((): void => {
     if (proxy === undefined) return
+    setProxyAuto(proxy.mode === 'auto')
     setProxyEnabled(proxy.enabled)
     setProxyUrl(proxy.url)
     setProxyUsername(proxy.username ?? '')
@@ -1250,8 +1267,10 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
     setProxySaving(true)
     setProxyMessage(undefined)
     try {
+      const mode = proxyAuto ? 'auto' : proxyEnabled ? 'manual' : 'off'
       const view = await callSubscriptionsAuth<ProxyConfigView>(rpc, 'proxySet', {
-        enabled: proxyEnabled,
+        mode,
+        enabled: mode !== 'off',
         url: proxyUrl.trim(),
         username: proxyUsername,
         ...proxyClearPassword ? { password: null } : proxyPassword !== '' ? { password: proxyPassword } : {},
@@ -1267,7 +1286,7 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
     } finally {
       setProxySaving(false)
     }
-  }, [rpc, preview, proxyEnabled, proxyUrl, proxyUsername, proxyPassword, proxyClearPassword, proxyBypass, t])
+  }, [rpc, preview, proxyAuto, proxyEnabled, proxyUrl, proxyUsername, proxyPassword, proxyClearPassword, proxyBypass, t])
 
   const testProxy = useCallback(async (): Promise<void> => {
     if (rpc === undefined || proxyTesting) return
@@ -1276,19 +1295,23 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
     try {
       // Test the dialog's current inputs (they do not need to be saved first);
       // the host builds a throwaway agent for the probe.
-      setProxyTestResult(await callSubscriptionsAuth<ProxyTestResult>(rpc, 'proxyTest', {
-        proxy: {
-          url: proxyUrl.trim(),
-          ...proxyUsername.trim() !== '' ? { username: proxyUsername.trim() } : {},
-          ...proxyPassword !== '' ? { password: proxyPassword } : {},
-        },
-      }))
+      // In auto mode there is no URL to draft: probe the stored config, whose
+      // route the host resolves through the operating system.
+      setProxyTestResult(await callSubscriptionsAuth<ProxyTestResult>(rpc, 'proxyTest', proxyAuto
+        ? {}
+        : {
+            proxy: {
+              url: proxyUrl.trim(),
+              ...proxyUsername.trim() !== '' ? { username: proxyUsername.trim() } : {},
+              ...proxyPassword !== '' ? { password: proxyPassword } : {},
+            },
+          }))
     } catch (error) {
       setProxyTestResult({ ok: false, viaProxy: false, error: messageOf(error) })
     } finally {
       setProxyTesting(false)
     }
-  }, [rpc, proxyTesting, proxyUrl, proxyUsername, proxyPassword])
+  }, [rpc, proxyTesting, proxyAuto, proxyUrl, proxyUsername, proxyPassword])
 
   const displayedProxy = proxy ?? preview.proxy
 
@@ -1483,13 +1506,13 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
                         <p style={styles.statusLine}>{t('usageEmptyMuse')}</p>
                       )}
                       {shownWindows.map((window, index) => {
-                        const percent = quotaPercent(window.usedPercent, quotaMode)
+                        const percent = quotaPercent(window.usedPercent, quotaMode, window.kind)
                         return (
                           <div key={index} style={styles.usageRow}>
                             <div style={styles.usageMeta}>
                               <span>{usageWindowLabel(t, window)}</span>
                               <span style={{ color: usageBarColor(window.usedPercent) }}>
-                                {quotaText(window.usedPercent, quotaMode, t)}
+                                {quotaText(window.usedPercent, quotaMode, t, window.kind)}
                                 {window.resetsAt !== undefined
                                   && ` · ${t('usageResets', { date: new Date(window.resetsAt).toLocaleString() })}${window.resetsAt <= quotaNow ? ` · ${t('quotaExpiredWindow')}` : ''}`}
                               </span>
@@ -1500,6 +1523,8 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
                           </div>
                         )
                       })}
+                      {id === 'google-ai-ultra' && usage && usageError === undefined && !quotaIsStale(usage)
+                        && <GoogleModelUsage models={usage.googleModelUsages} t={t} />}
                       {(balance !== undefined || usage?.resetCredits !== undefined || (resetAccount === account.key && !!resetMessage)) && (
                         <div className="subscriptions-credit-summary" style={styles.statusLine}>
                           {sortedCredits.length > 0 ? (
@@ -1711,7 +1736,28 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
               </button>
             </div>
             <label style={styles.proxyCheck}>
-              <input type="checkbox" checked={proxyEnabled} onChange={event => setProxyEnabled(event.target.checked)} />
+              <input
+                type="checkbox"
+                checked={proxyAuto}
+                onChange={event => setProxyAuto(event.target.checked)}
+              />
+              <span>{t('proxyAuto')}</span>
+            </label>
+            <p style={styles.proxyHint}>{t('proxyAutoHint')}</p>
+            {proxyAuto && proxy?.system !== undefined && (
+              <p style={styles.proxyHint}>
+                {proxy.system.found
+                  ? t('proxyAutoDetected', { url: proxy.system.url ?? '' })
+                  : t('proxyAutoNotFound', { source: proxy.system.source })}
+              </p>
+            )}
+            <label style={{ ...styles.proxyCheck, opacity: proxyAuto ? 0.5 : 1 }}>
+              <input
+                type="checkbox"
+                checked={proxyEnabled}
+                disabled={proxyAuto}
+                onChange={event => setProxyEnabled(event.target.checked)}
+              />
               <span>{t('proxyEnabled')}</span>
             </label>
             <label style={styles.proxyField}>
@@ -1719,6 +1765,7 @@ function ConnectedSettings(props: SubscriptionsSectionProps & { rpc: Subscriptio
               <input
                 style={styles.proxyInput}
                 value={proxyUrl}
+                disabled={proxyAuto}
                 placeholder={t('proxyUrlPlaceholder')}
                 onChange={event => setProxyUrl(event.target.value)}
               />

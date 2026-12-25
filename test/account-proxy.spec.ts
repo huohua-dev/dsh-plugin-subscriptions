@@ -13,14 +13,18 @@ import type { AddressInfo, Server, Socket } from 'node:net'
 import { LlmAdapter } from '@deepseek-ai/dsh-llm'
 import type { GenerateOptions, LlmModelInfo, LlmResolvedModelInfo, StreamChunk } from '@deepseek-ai/dsh-llm'
 import {
+  expireAutoRouteCacheForTests,
   parseProxyUrl,
   proxiedFetch,
+  proxySetConfig,
   resetProxyForTests,
   runAccountProxyProbe,
   runWithAccountProxy,
   setAccountProxyResolver,
+  setSystemProxyDetectForTests,
   withAccountProxy,
 } from '../src/http.js'
+import type { SystemProxyInfo } from '../src/system-proxy.js'
 import { withAccountProxyScope } from '../src/providers/account-proxy.js'
 import { ProviderSettingsStore, validatePreferences } from '../src/provider-settings.js'
 
@@ -197,6 +201,54 @@ test('a broken or unbuildable account proxy fails loudly instead of leaking dire
   } finally {
     await resetProxyForTests()
     await origin.close()
+  }
+})
+
+test('the plugin-wide proxy may be SOCKS5, and following the system proxy never holds up an account proxy', async () => {
+  const [pluginWide, own] = [await startSocks5Server(), await startSocks5Server()]
+  const origin = await startOrigin()
+  const previousHome = process.env.DSH_HOME
+  const dir = await mkdtemp(join(tmpdir(), 'account-proxy-system-'))
+  process.env.DSH_HOME = dir
+  await resetProxyForTests()
+  const read = () => proxiedFetch(origin.url).then(response => response.text())
+  const noProxy: SystemProxyInfo = { found: false, bypass: [], source: 'none' }
+  /** Unanswered system-proxy probes. */
+  const probes: (() => void)[] = []
+  try {
+    setAccountProxyResolver((_provider, account) => (account === 'own' ? own.url : undefined))
+    const view = await proxySetConfig({ mode: 'manual', url: pluginWide.url, bypass: [] })
+    assert.equal(view.effectiveUrl, pluginWide.url)
+    assert.equal(await read(), 'origin')
+    assert.equal(pluginWide.tunnels().length, 1)
+
+    // From here on the system never answers the probe until it is released.
+    setSystemProxyDetectForTests(() => Promise.resolve(noProxy))
+    await proxySetConfig({ mode: 'auto', url: '', bypass: [] })
+    setSystemProxyDetectForTests(() => new Promise(resolve => { probes.push(() => resolve(noProxy)) }))
+    expireAutoRouteCacheForTests()
+    assert.equal(await runWithAccountProxy({ provider: 'codex', account: 'own' }, read), 'origin')
+    assert.equal(own.tunnels().length, 1)
+    assert.equal(probes.length, 0, 'a request with its own proxy does not ask the system')
+
+    let settled = false
+    const following = runWithAccountProxy({ provider: 'codex', account: 'other' }, read).finally(() => { settled = true })
+    for (let i = 0; i < 50 && probes.length === 0; i += 1) await new Promise<void>(resolve => setImmediate(resolve))
+    assert.equal(probes.length, 1, 'an account without one follows the system')
+    assert.equal(settled, false)
+    probes[0]!()
+    assert.equal(await following, 'origin')
+    assert.deepEqual([pluginWide.tunnels().length, own.tunnels().length], [1, 1])
+  } finally {
+    for (const answer of probes) answer()
+    setSystemProxyDetectForTests(undefined)
+    await resetProxyForTests()
+    await pluginWide.close()
+    await own.close()
+    await origin.close()
+    if (previousHome === undefined) delete process.env.DSH_HOME
+    else process.env.DSH_HOME = previousHome
+    await rm(dir, { recursive: true, force: true })
   }
 })
 

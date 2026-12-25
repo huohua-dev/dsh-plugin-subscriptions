@@ -135,7 +135,7 @@ test('compact summary counts signed-in accounts without aggregating their percen
   ])), 'Codex · 13% used / 25% used', 'extra windows are counted in the dialog, never on the pill')
 })
 
-test('badge roster includes Muse and skips Google AI Ultra, which has no usage endpoint', () => {
+test('badge roster includes Muse and Google AI Ultra', () => {
   const roster = enabledBadgeRoster({
     codex: { busy: false, accounts: [{ key: 'c1', isDefault: true }] },
     'google-ai-ultra': { busy: false, accounts: [{ key: 'g1', isDefault: true }] },
@@ -143,6 +143,7 @@ test('badge roster includes Muse and skips Google AI Ultra, which has no usage e
   })
   assert.deepEqual(roster, [
     { provider: 'codex', account: { key: 'c1', isDefault: true } },
+    { provider: 'google-ai-ultra', account: { key: 'g1', isDefault: true } },
     { provider: 'muse', account: { key: 'm1', isDefault: true } },
   ])
 })

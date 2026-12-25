@@ -322,9 +322,10 @@ test('a rate-limit reset survives a body longer than the truncated message', asy
 })
 
 test("the provider's own field beats a short retry-after on the same response", async () => {
+  // httpLlmError reads the real clock, so the reset is relative to it, not to NOW.
   const response = failure(429, {
     'retry-after': '60',
-    'anthropic-ratelimit-unified-reset': String(Math.floor(NOW / 1_000) + 9_000),
+    'anthropic-ratelimit-unified-reset': String(Math.floor(Date.now() / 1_000) + 9_000),
   }, '')
   const error = await httpLlmError(response, 'claude API', { rateLimitReset: claudeRateLimitReset })
   assert.ok(error.failure.providerRetryAfterMs !== undefined)

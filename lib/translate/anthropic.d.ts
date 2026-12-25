@@ -157,6 +157,12 @@ export declare function isRefusedThinkingError(error: LlmError): boolean;
 /** The messages to send, plus the binding the response to them must record. */
 export interface AnthropicMessagesAssembly {
     messages: AnthropicMessage[];
+    /**
+     * Indexes of the stored messages with at least one block in {@link messages};
+     * a leading system message is never one. Blocks that request repair adds or
+     * rewrites, all of them on the user side, count for no stored message.
+     */
+    sent: ReadonlySet<number>;
     binding: ThinkingBinding;
     /** How many thinking / redacted_thinking blocks are replayed. */
     replayedThinking: number;
@@ -217,9 +223,10 @@ export declare function reconcileAnthropicToolPairs(messages: readonly Anthropic
  * Marks are counted across the flattened block sequence, not per message,
  * because the lookback window Anthropic walks counts blocks the same way.
  *
- * Anthropic rejects a `cache_control` on a `thinking` or `redacted_thinking`
- * block (HTTP 400), so a mark that would land on one moves to the nearest
- * earlier block that can carry it, without counting the same marker twice.
+ * Anthropic rejects a `cache_control` on a `thinking`, `redacted_thinking` or
+ * empty text block (HTTP 400), so a mark that would land on one moves to the
+ * nearest earlier block that can carry it; the prefix it caches still includes
+ * the skipped block, which the next mark's lookback spans either way.
  * @param messages - assembled Anthropic messages, marked in place.
  * @param ttl - cache lifetime for every mark; defaults to five minutes. The
  * tools+system anchor is always 1h, so a 5m or 1h mark here never follows a
@@ -233,12 +240,11 @@ export declare function markMessageCache(messages: readonly AnthropicMessage[], 
  * Build the Anthropic `system` array: the mandatory Claude Code identity
  * block, then the explicit system prompt, then any system-role messages.
  *
- * Text without non-whitespace content is left out: Anthropic rejects such a
- * block (`system: text content blocks must be non-empty`), and the harness
- * keeps an empty block for a prompt section that once had text and now renders
- * to nothing — an MCP server whose instructions disappeared with its
- * connection, for one. That block stays in the session's system message, so
- * forwarding it would fail every later request of the session.
+ * Blank text is left out. DSH records a withdrawn prompt section as a text
+ * block with empty text and leaves dropping it to the adapter; Anthropic
+ * rejects the `cache_control` the last block carries when its text is empty
+ * (HTTP 400). Other text is sent verbatim. The identity block is never blank,
+ * so there is always a block to mark.
  * @param system - explicit system prompt, when set.
  * @param messages - conversation messages; the system-role text preceding the
  * conversation is appended, and a later one is left to {@link toAnthropicMessages}.

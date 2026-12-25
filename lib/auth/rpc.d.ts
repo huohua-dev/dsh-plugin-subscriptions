@@ -13,7 +13,7 @@ import { type ProviderId } from './store.js';
 import type { ProviderUsage } from '../providers/common.js';
 import type { ResetConsumeOutcome } from '../providers/reset-redemption.js';
 import type { GoogleAiUltraCredentials } from '../providers/google-ai-ultra-oauth.js';
-import type { ProxyConfigView, ProxyDraft, ProxyInput, ProxyTestResult } from '../http.js';
+import { type ProxyConfigView, type ProxyDraft, type ProxyInput, type ProxyTestResult } from '../http.js';
 import type { CliVersion } from '../providers/npm-cli-version.js';
 import { type UsageHistoryController } from '../usage/usage-rpc.js';
 /** Internal endpoint dispatcher used after the host authenticates an exact Fetch route. */

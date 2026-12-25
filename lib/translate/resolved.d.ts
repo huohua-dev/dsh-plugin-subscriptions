@@ -21,6 +21,8 @@ export type TranslatableBlock = Exclude<ContentBlock, ToolResultBlock> | Resolve
 export interface ResolvedToolResultBlock extends Omit<ToolResultBlock, 'content'> {
     content: readonly TranslatableBlock[];
 }
+/** The text sent ahead of images that travel outside the tool result they belong to. */
+export declare function toolResultImagesLabel(callId: string): string;
 /**
  * Wires with text-only tool outputs receive images in a following user turn.
  * Defer that turn until all consecutive user messages have been processed:

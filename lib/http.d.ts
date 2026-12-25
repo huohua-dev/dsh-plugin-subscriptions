@@ -1,6 +1,14 @@
+import { type SystemProxyInfo } from './system-proxy.js';
 /** Stored proxy configuration (the proxy.json shape). */
 export interface ProxyConfig {
-    /** Whether outbound subscription requests route through {@link url}. */
+    /**
+     * How the proxy is chosen:
+     * - `manual`: use {@link url} exactly as configured.
+     * - `auto`: ask the operating system on every apply; {@link url} is ignored.
+     * - `off`: no plugin proxy; requests use the host's own routing.
+     */
+    mode: ProxyMode;
+    /** Whether outbound subscription requests route through a proxy (kept in sync with {@link mode}). */
     enabled: boolean;
     /** Proxy origin: `http://host:port`, `https://host:port` or `socks5://host:port`. */
     url: string;
@@ -11,20 +19,32 @@ export interface ProxyConfig {
     /** Hostnames (exact, suffix, or `*.example.com`) that use host routing instead. */
     bypass: string[];
 }
+/** The three ways the plugin can reach the network. */
+export type ProxyMode = 'off' | 'manual' | 'auto';
 /** The proxy config as served to the client: secrets replaced by a flag. */
 export interface ProxyConfigView {
+    /** The configured mode; `auto` resolves through the OS on each apply. */
+    mode: ProxyMode;
     enabled: boolean;
     url: string;
     username?: string;
     /** Whether a password is stored (the password itself never leaves the host). */
     passwordSet: boolean;
     bypass: string[];
+    /** The agent actually in use after resolving {@link mode}. */
+    effectiveUrl?: string;
+    /**
+     * The system proxy as last detected, when {@link mode} is `auto`. Credentials
+     * are stripped: the client never receives one.
+     */
+    system?: Omit<SystemProxyInfo, 'auth'>;
     /** Last load/apply failure, when the stored config is unusable. */
     error?: string;
 }
 /** One `proxySet` payload. */
 export interface ProxyInput {
-    enabled: boolean;
+    mode?: ProxyMode;
+    enabled?: boolean;
     url: string;
     username?: string;
     /** `undefined` keeps the stored password, `null`/`''` clears it. */
@@ -103,6 +123,8 @@ export declare function parseProxyUrl(raw: string): URL;
  *   (`example.com` also matches `api.example.com`), or `*.example.com`.
  */
 export declare function matchesBypass(hostname: string, entries: readonly string[]): boolean;
+/** Whether a value is one of the three modes. */
+export declare function isProxyMode(value: unknown): value is ProxyMode;
 /**
  * Current proxy config as served to the client (secrets omitted).
  * @returns the view; {@link ProxyConfigView.error} carries the last

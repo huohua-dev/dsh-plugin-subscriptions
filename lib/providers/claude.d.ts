@@ -314,11 +314,7 @@ export declare const CLAUDE_REQUEST_IMAGE_BUDGET: number;
  * https://platform.claude.com/docs/en/build-with-claude/preserved-thinking#preserved-thinking-controls
  */
 export declare const CLAUDE_THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01";
-/**
- * Whether a model checks a replayed thinking block's prefix: Claude 5.1 and
- * later. Ids spell the version as `-<major>-<minor>` (`claude-opus-5-5`,
- * `claude-fable-5-1`); a bare major (`claude-opus-5`) or a date suffix is x.0.
- */
+/** Whether a model checks a replayed thinking block's prefix: Claude 5.1 and later. */
 export declare function checksThinkingPrefix(model: string): boolean;
 /**
  * The request's `thinking` parameter with `block_binding` set to drop, not

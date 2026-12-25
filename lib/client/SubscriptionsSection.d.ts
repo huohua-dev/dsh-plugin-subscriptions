@@ -1,14 +1,13 @@
 import type { ConnectionHandle } from '@deepseek-ai/dsh-api-remotes/client';
 import type { ProviderId } from '../auth/store.js';
-import type { TrackedProvider } from '../usage/constants.js';
 import type { GoogleOAuthView } from '../auth/rpc.js';
 import type { SubscriptionsKey } from './locales.js';
-import type { UsageWindow } from '../providers/common.js';
+import type { ProviderUsage as ProviderUsageSnapshot, UsageWindow } from '../providers/common.js';
 export type { UsageWindow } from '../providers/common.js';
 export { callSubscriptionsAuth } from './subscriptions-rpc.js';
 /** Subscription provider ids, fixed by the node half's OAuth adapters. */
 export type SubscriptionProvider = ProviderId;
-export type UsageProvider = TrackedProvider;
+export type UsageProvider = Exclude<SubscriptionProvider, 'copilot'>;
 /** One logged-in account as answered by the `status` endpoint. */
 export interface AccountStatus {
     key: string;
@@ -67,6 +66,7 @@ export interface ProviderUsage {
     retryAt?: number;
     supported: boolean;
     windows?: UsageWindow[];
+    googleModelUsages?: ProviderUsageSnapshot['googleModelUsages'];
     plan?: string;
     /** Remaining purchased Codex credits from `wham/usage`, when disclosed. */
     credits?: CreditBalance;
@@ -96,11 +96,22 @@ export interface ModelDefaultsCatalog {
 }
 /** `proxyGet` endpoint value: the node half owns this shape (no secrets). */
 export interface ProxyConfigView {
+    mode: 'off' | 'manual' | 'auto';
     enabled: boolean;
     url: string;
     username?: string;
     passwordSet: boolean;
     bypass: string[];
+    /** The proxy actually in force after resolving `mode` (`auto` asks the OS). */
+    effectiveUrl?: string;
+    /** The system proxy as last detected, present in `auto` mode. */
+    system?: {
+        found: boolean;
+        url?: string;
+        bypass: string[];
+        source: 'macos-scutil' | 'windows-registry' | 'env' | 'none';
+        error?: string;
+    };
     error?: string;
 }
 /** `proxyTest` endpoint value. */

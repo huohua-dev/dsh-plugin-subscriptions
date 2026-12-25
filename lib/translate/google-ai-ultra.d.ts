@@ -41,7 +41,7 @@ export declare function googleInteractionsRequest(options: GenerateOptions & {
 }, messages: readonly TranslatableMessage[], maxTokens?: number): {
     generation_config: {
         stop_sequences?: string[];
-        tool_choice?: "auto" | "none" | "any" | {
+        tool_choice?: "none" | "auto" | "any" | {
             allowed_tools: {
                 mode: string;
                 tools: string[];
@@ -52,7 +52,7 @@ export declare function googleInteractionsRequest(options: GenerateOptions & {
         max_output_tokens: number;
     } | {
         stop_sequences?: string[];
-        tool_choice?: "auto" | "none" | "any" | {
+        tool_choice?: "none" | "auto" | "any" | {
             allowed_tools: {
                 mode: string;
                 tools: string[];
@@ -63,7 +63,7 @@ export declare function googleInteractionsRequest(options: GenerateOptions & {
         max_output_tokens: number;
     } | {
         stop_sequences?: string[];
-        tool_choice?: "auto" | "none" | "any" | {
+        tool_choice?: "none" | "auto" | "any" | {
             allowed_tools: {
                 mode: string;
                 tools: string[];

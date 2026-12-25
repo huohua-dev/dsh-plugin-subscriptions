@@ -29,6 +29,8 @@ Muse Code 复用 Muse CLI 自己的登录方式：在 `auth.meta.com` 走设备�
     museAutoContinue: true             # Muse：模型宣告下一步后收尾时自动追问一次（默认开启）
 ```
 
+**会话中途切换到 Muse。** Meta 每次请求都会检查整段历史，只要其中有一个工具调用不合它的规则就拒绝整个请求，不管那次调用是哪个模型发出的：调用 id 超过 64 个字符，或参数不是合法 JSON（HTTP 400 `` `arguments` must be valid JSON ``）。这两种情况都会在请求里修正，已保存的历史不改动。后一种来自 Claude 不带参数的工具调用，旧版本把它存成了空字符串。现在这类调用存为 `{}`；Responses 和 Chat Completions 路由在发送历史时，参数不是 JSON 对象的调用一律按 `{}` 发送，因此已经含有这种调用的旧会话也能继续。
+
 ## 导入 Claude 令牌
 
 如果手里只有一个 `sk-ant-oat01-…` 令牌——`claude setup-token` 输出的长期令牌,或别人给你的 Claude 订阅令牌——可以在 **设置 → 订阅 → Claude → 导入令牌** 里粘贴。粘贴内容可以是裸令牌、带引号的令牌、`export CLAUDE_CODE_OAUTH_TOKEN=…`,或 `setup-token` 的整段输出,取其中的 `sk-ant-oat…` 令牌(一次只导入一个令牌,一段内容里出现多个不同令牌会被拒绝)。把令牌粘贴进浏览器登录的手动兜底框(*粘贴回调 URL、授权码或令牌*)同样会导入,并结束那次浏览器授权。

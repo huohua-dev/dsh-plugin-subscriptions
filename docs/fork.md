@@ -29,6 +29,8 @@ Muse Code reuses the Muse CLI's own login: the device flow at `auth.meta.com` (t
     museAutoContinue: true             # Muse: ask the model once when it stops after announcing a step (default on)
 ```
 
+**Switching to Muse mid-session.** Meta checks the whole history on every request and refuses it over any earlier tool call that breaks its rules, whichever model made the call: a call id longer than 64 characters, or arguments that are not JSON (HTTP 400 `` `arguments` must be valid JSON ``). Both are corrected in the request; the stored history is not modified. The second came from Claude calling a tool without arguments, which earlier versions stored as an empty string. Such calls are now stored as `{}`, and the Responses and Chat Completions routes send `{}` for any stored call whose arguments are not a JSON object, so sessions that already hold one can continue.
+
 ## Import a Claude token
 
 If all you have is a `sk-ant-oat01-…` token — the long-lived one that `claude setup-token` prints, or one handed to you for a Claude subscription — use **Settings → Subscriptions → Claude → Import token** and paste it. The paste may be the bare token, a quoted one, `export CLAUDE_CODE_OAUTH_TOKEN=…`, or the whole `setup-token` output; the `sk-ant-oat…` token in it is used (one token per import: a paste holding several different ones is refused). The same token pasted into the manual fallback of a browser login (*Paste the callback URL, code, or token*) is imported too, and ends that browser attempt.

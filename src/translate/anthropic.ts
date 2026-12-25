@@ -23,6 +23,7 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import { parseSse } from './sse.js'
 import { toolResultImagesLabel } from './resolved.js'
+import { storedToolArguments } from './tool-arguments.js'
 import type { ResolvedToolResultBlock, TranslatableBlock, TranslatableMessage } from './resolved.js'
 
 /** The existing Claude system identity block, before the conversation's instructions. */
@@ -1162,7 +1163,7 @@ function closeBlock(block: OpenBlock): ContentBlock {
         type: 'tool-call',
         id: ToolCallId(block.callId),
         name: block.name ?? '',
-        arguments: block.text,
+        arguments: storedToolArguments(block.text),
       }
   }
 }

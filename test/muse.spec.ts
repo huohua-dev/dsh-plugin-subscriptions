@@ -500,6 +500,39 @@ test('replay is skipped for another model or account, and a 400 on replay retrie
   assert.equal(chunks.at(-1)?.type, 'finish')
 })
 
+test('a session that called tools without arguments on Claude continues on Muse', async () => {
+  // Recorded 2026-12-25: Claude called skill_catalog without arguments, which
+  // was stored as '', and every Muse request after the switch failed.
+  const { calls, fetchFn } = recordingFetch((_url, init) => {
+    const input = JSON.parse(String(init?.body)).input as { type: string; arguments?: string }[]
+    for (const item of input) {
+      if (item.type !== 'function_call') continue
+      try { JSON.parse(item.arguments ?? '') } catch {
+        return json({ error: { code: null, message: '`arguments` must be valid JSON', param: 'arguments', type: 'invalid_request_error' } }, 400)
+      }
+    }
+    return sse(TEXT_EVENTS)
+  })
+  const ids = ['toolu_catalog', 'toolu_bash']
+  const claudeTurn = {
+    id: MessageId('a1'),
+    role: 'assistant' as const,
+    content: ['', '{"command": "ls"}'].map((args, index) => ({
+      type: 'tool-call' as const, id: ToolCallId(ids[index]!), name: index === 0 ? 'skill_catalog' : 'bash', arguments: args,
+    })),
+    source: { kind: 'model' as const, provider: 'claude', model: 'claude-opus-5-6' },
+  }
+  const results = ids.map(id => ({ ...TOOL_RESULT, id: MessageId(`t-${id}`), toolCallId: ToolCallId(id), source: { kind: 'tool' as const, callId: ToolCallId(id) } }))
+  const chunks = await collect(museAdapter(fetchFn).stream({
+    provider: 'muse', model: 'muse-spark-1.3', tools: TOOLS, messages: [USER, claudeTurn, ...results, { ...USER, id: MessageId('u2') }],
+  } as unknown as GenerateOptions))
+  const finish = chunks.at(-1)
+  assert.ok(finish?.type === 'finish' && finish.reason.kind === 'stop')
+  assert.equal(calls.length, 1)
+  const sent = (JSON.parse(String(calls[0]?.init?.body)).input as { type: string; arguments?: string }[]).filter(item => item.type === 'function_call')
+  assert.deepEqual(sent.map(item => item.arguments), ['{}', '{"command": "ls"}'])
+})
+
 test('a gated network falls back to the static catalog with one warning; a persistent model 404 is a retryable server failure', async () => {
   const { fetchFn } = recordingFetch(() => json({ object: 'list', data: [] }))
   const warnings: string[] = []

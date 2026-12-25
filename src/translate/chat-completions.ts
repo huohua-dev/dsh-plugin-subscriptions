@@ -16,6 +16,7 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import { parseSse } from './sse.js'
 import { withToolResultImages } from './resolved.js'
+import { sentToolArguments, storedToolArguments } from './tool-arguments.js'
 import type { ResolvedToolResultBlock, TranslatableMessage } from './resolved.js'
 
 /** Flatten a tool result's content to plain text for a `tool` message. */
@@ -116,7 +117,7 @@ export function toChatMessages(
           toolCalls.push({
             id: String(block.id),
             type: 'function',
-            function: { name: block.name, arguments: block.arguments },
+            function: { name: block.name, arguments: sentToolArguments(block.arguments) },
           })
           break
         default:
@@ -238,7 +239,7 @@ function closeBlock(block: OpenBlock): ContentBlock {
         type: 'tool-call',
         id: ToolCallId(block.callId),
         name: block.name ?? '',
-        arguments: block.text,
+        arguments: storedToolArguments(block.text),
       }
   }
 }

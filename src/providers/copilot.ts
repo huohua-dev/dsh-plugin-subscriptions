@@ -46,6 +46,7 @@ import {
 } from '../translate/copilot-gemini-schema.js'
 import { streamResponses, toResponsesInput, toResponsesTools } from '../translate/responses.js'
 import type { ReasoningReplayItem, ResponsesRequestInput, ResponsesStreamEvent } from '../translate/responses.js'
+import { sentToolArguments } from '../translate/tool-arguments.js'
 import {
   httpLlmError,
   idleWatchdog,
@@ -543,27 +544,6 @@ function createCopilotCallIdNormalizer(maxLength: number): (rawId: string) => st
   }
 }
 
-/**
- * Ensure a Chat Completions tool call's `function.arguments` is a valid JSON
- * object string. Valid JSON object strings are returned verbatim to preserve
- * prompt-cache bytes; empty, whitespace, malformed, or non-object payloads
- * degrade to `'{}'` so Copilot's Gemini/Claude bridges never fail JSON parsing.
- */
-function normalizeChatToolArguments(raw: unknown): string {
-  if (typeof raw !== 'string') return '{}'
-  const trimmed = raw.trim()
-  if (trimmed.length === 0) return '{}'
-  try {
-    const parsed: unknown = JSON.parse(trimmed)
-    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
-      return raw
-    }
-  } catch {
-    // Malformed JSON falls back to an empty JSON object string.
-  }
-  return '{}'
-}
-
 /** Drop empty/whitespace-only text parts from a content-part array without mutating it. */
 function filterNonEmptyContentParts(parts: readonly unknown[]): unknown[] {
   return parts.filter((part) => {
@@ -657,7 +637,7 @@ export function sanitizeCopilotChatMessages(
         const fn = typeof call.function === 'object' && call.function !== null
           ? (call.function as Record<string, unknown>)
           : undefined
-        const nextArgs = fn === undefined ? undefined : normalizeChatToolArguments(fn.arguments)
+        const nextArgs = fn === undefined ? undefined : sentToolArguments(fn.arguments)
         const idChanged = nextId !== call.id
         const argsChanged = fn !== undefined && nextArgs !== fn.arguments
         if (!idChanged && !argsChanged) return call

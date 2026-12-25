@@ -23,6 +23,7 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import { parseSse } from './sse.js'
 import { withToolResultImages } from './resolved.js'
+import { sentToolArguments, storedToolArguments } from './tool-arguments.js'
 import type { ResolvedToolResultBlock, TranslatableMessage } from './resolved.js'
 
 /** Assembled `instructions` + `input` pair for one Responses request. */
@@ -198,7 +199,7 @@ export function toResponsesInput(
             type: 'function_call',
             call_id: String(block.id),
             name: block.name,
-            arguments: block.arguments,
+            arguments: sentToolArguments(block.arguments),
           })
           break
         }
@@ -398,7 +399,7 @@ function closeBlock(block: OpenBlock): ContentBlock {
         type: 'tool-call',
         id: ToolCallId(block.callId),
         name: block.name ?? '',
-        arguments: block.text,
+        arguments: storedToolArguments(block.text),
       }
   }
 }

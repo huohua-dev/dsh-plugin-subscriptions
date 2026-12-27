@@ -50,6 +50,7 @@ export interface SpeedSelectInjected {
  * face), the injected callbacks, and the locale seat.
  */
 export type SpeedSelectProps = PropsRuntime<'conversation.input.right'> & Partial<SpeedSelectInjected> & Partial<PropsLocale<'settings.subscriptions'>>;
+type Translate = (key: SubscriptionsKey, params?: Record<string, unknown>) => string;
 /**
  * The `loadSpeed` half of the inject face: the plugin's own speed state plus
  * the host's current model selection (the visibility gate). A model-RPC
@@ -68,12 +69,33 @@ export declare function createSpeedLoader(connection: ConnectionHandle, models: 
 export declare function createSpeedSetter(connection: ConnectionHandle, sessionId: string, models?: () => ModelDirectoriesLike | undefined): SpeedSelectInjected['setSpeed'];
 /** Locale key describing one tier; Claude fast mode bills usage credits, so it says so. */
 export declare function fastDescriptionKey(tier: SpeedTier, provider: string | undefined): SubscriptionsKey;
+/** Localized name of one speed tier. */
+export declare function speedTierName(tier: SpeedTier, translate: Translate): string;
 /**
- * The composer Speed control: a trigger reading `速度 · 快速`/`速度 · 标准`
- * that opens a two-row menu (standard/fast with descriptions, check mark on
- * the current tier). The host pushes nothing on a model switch, so the
- * control re-reads on a slow poll with a single-flight guard; a failed read
- * keeps the last known state, so a transient RPC failure can never lock the
- * toggle away (the earlier mount-only load had no recovery path).
+ * Hover/focus tooltip for the lightning toggle: "Current speed: Standard"
+ * / "当前速度：标准". Updates with the tier immediately after a click.
+ */
+export declare function speedCurrentLabel(tier: SpeedTier, translate: Translate): string;
+/** The opposite of the current tier — one click flips Standard ↔ Fast. */
+export declare function nextSpeedTier(tier: SpeedTier): SpeedTier;
+/**
+ * Compact lightning-bolt Speed toggle: hollow = Standard, filled = Fast.
+ * One click flips the tier directly (no menu). Hover and keyboard focus show
+ * the current speed via `title` / `aria-label`. The host pushes nothing on a
+ * model switch, so the control re-reads on a slow poll with a single-flight
+ * guard; a failed read keeps the last known state.
  */
 export declare function SpeedSelect({ loadSpeed, setSpeed, t }: SpeedSelectProps): import("react").JSX.Element | null;
+/** Props for the lightning Speed control once a fast-capable model is known. */
+export interface SpeedToggleButtonProps {
+    tier: SpeedTier;
+    busy?: boolean;
+    onToggle: () => void;
+    t: Translate;
+}
+/**
+ * Compact lightning-bolt control: hollow = Standard, filled = Fast. One click
+ * calls `onToggle`; hover/focus expose the localized current-speed tooltip.
+ */
+export declare function SpeedToggleButton({ tier, busy, onToggle, t }: SpeedToggleButtonProps): import("react").JSX.Element;
+export {};

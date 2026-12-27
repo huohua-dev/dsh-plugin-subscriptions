@@ -6,5 +6,5 @@ interface Props {
     onSelectDate: (date?: string) => void;
     t: Translate;
 }
-export declare function UsageHeatmap({ days, selectedDate, onSelectDate, t }: Props): import("react").JSX.Element;
+export declare const UsageHeatmap: import("react").NamedExoticComponent<Props>;
 export {};

@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-subscriptions",
-  "version": "0.11.2",
+  "version": "0.11.3",
   "description": "Use ChatGPT (Codex), Claude, Grok (X Premium), GitHub Copilot, Google AI Ultra, Kimi Code, GLM Coding Plan, Qwen 千问AI平台, and Meta Muse Code subscriptions as DeepSeek Harness LLM providers, with browser login where supported",
   "license": "MIT",
   "repository": {
@@ -43,7 +43,7 @@
     "cordis.patch.yml"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.3 <0.4.0-0"
+    "dsh": ">=0.2.2-rc.3 <0.5.0-0"
   },
   "dsh": {
     "bundle": {
@@ -60,11 +60,11 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "^4.1.0 || ^4.2.0-0",
-    "@deepseek-ai/dsh-attachment": ">=0.2.2-rc.3 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0",
-    "@deepseek-ai/dsh-home-paths": ">=0.2.2-rc.3 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0",
-    "@deepseek-ai/dsh-web": ">=0.2.2-rc.3 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0",
+    "@deepseek-ai/dsh-attachment": ">=0.2.2-rc.3 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-home-paths": ">=0.2.2-rc.3 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.3 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.3 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-web": ">=0.2.2-rc.3 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0",
     "@deepseek-ai/schemastery": "^3.18.5 || ^3.20.0-0"
   },
   "dependencies": {

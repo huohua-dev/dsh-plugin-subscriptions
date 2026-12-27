@@ -10,5 +10,5 @@ interface Props {
     onSelectDate?: (date: string) => void;
     t: Translate;
 }
-export declare function UsageCharts({ daily, models, providerBreakdown, distributionMode, onDistributionMode, onSelectDate, t, }: Props): import("react").JSX.Element;
+export declare const UsageCharts: import("react").NamedExoticComponent<Props>;
 export {};

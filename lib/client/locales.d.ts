@@ -437,6 +437,7 @@ export declare const en: {
     speedFast: string;
     speedFastDescription: string;
     speedFastDescriptionClaude: string;
+    speedCurrent: string;
     commandFast: string;
     commandFastUnavailable: string;
     proxyTitle: string;
@@ -916,6 +917,7 @@ export declare const zh: {
     speedFast: string;
     speedFastDescription: string;
     speedFastDescriptionClaude: string;
+    speedCurrent: string;
     commandFast: string;
     commandFastUnavailable: string;
     proxyTitle: string;

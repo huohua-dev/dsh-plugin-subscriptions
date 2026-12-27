@@ -14,5 +14,5 @@ interface Props {
  * - Right Y-axis (0–100%) + line & semantic dots: Quota Utilization % (`quotaUsedPercent`), breaking cleanly across missing gaps
  * - Top clickable strip for active (`isCurrent`) cycles + click-to-pin inline Cycle Inspector strip below
  */
-export declare function ActiveWindowsPanel({ windows, now, initialKind, initialSelectedId, t }: Props): import("react").JSX.Element;
+export declare const ActiveWindowsPanel: import("react").NamedExoticComponent<Props>;
 export {};

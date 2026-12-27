@@ -36,9 +36,9 @@ Models advertising reasoning levels get a native **Effort** selector in the same
 
 ![Reasoning effort selector](https://raw.githubusercontent.com/V1ki/dsh-plugin-subscriptions/main/docs/images/model-effort.png)
 
-Codex models advertising the fast tier get a composer **Speed** toggle (Standard / Fast, `service_tier: priority`) and the `/fast` slash command. Claude Opus 5.5, Fable 5.2, Mythos 5.2 and Opus 5 get the same toggle for Claude fast mode (`speed: "fast"`), which bills usage credits. Choices are remembered per model across switches and restarts, while Codex subagents follow their own per-model **Subagent default speed** setting (and Claude subagents stay at standard speed) unless overridden in that child session:
+Codex models advertising the fast tier get a composer lightning **Speed** toggle (hollow = Standard, filled = Fast, `service_tier: priority`) and the `/fast` slash command. Claude Opus 5.5, Fable 5.2, Mythos 5.2 and Opus 5 get the same toggle for Claude fast mode (`speed: "fast"`), which bills usage credits. One click flips the tier; hover or focus shows the current speed. Choices are remembered per model across switches and restarts, while Codex subagents follow their own per-model **Subagent default speed** setting (and Claude subagents stay at standard speed) unless overridden in that child session:
 
-![Speed toggle with the Standard/Fast menu open](https://raw.githubusercontent.com/V1ki/dsh-plugin-subscriptions/main/docs/images/speed-toggle.png)
+![Composer lightning Speed toggle (Standard / Fast)](https://raw.githubusercontent.com/V1ki/dsh-plugin-subscriptions/main/docs/images/speed-toggle.png)
 
 The composer's stats row shows a compact **subscription usage** pill for the active subscription model's provider (hidden when using non-subscription models). Click it to expand all logged-in providers, accounts (default account starred), reset times, stale status, and Codex credit balances. **Status-bar quota display** (`Current subscription only` / `Hidden`), **Quota percentages** (`Used` / `Remaining`), and the **Left sidebar entry** (`Shown` / `Hidden`) are configurable in **Settings → Subscriptions**, saved per browser, synced across tabs, and share connection-local usage reads without extra upstream polling — see [Usage Tracking & Dashboard](docs/usage-tracking.md) for cache and refresh semantics. Hiding the sidebar entry keeps the page and the Settings section: **Open usage dashboard** in the same card still reaches it.
 
@@ -100,7 +100,7 @@ See the [Provider Guide](docs/providers.md) for authentication, client-version d
 
 ## Install
 
-> **DSH compatibility:** this fork declares `engines.dsh` `>=0.2.2-rc.3 <0.4.0-0` (DSH `0.2.2-rc.3` through `0.3.x`, including `0.3.0-rc.1`). See [Development & DSH compatibility](docs/development.md) for peer-range policy.
+> **DSH compatibility:** this fork declares `engines.dsh` `>=0.2.2-rc.3 <0.5.0-0` (DSH `0.2.2-rc.3` through `0.4.x`, including `0.4.0-rc.1`). See [Development & DSH compatibility](docs/development.md) for peer-range policy.
 
 Install from npm (prebuilt artifacts, no build script permission needed):
 

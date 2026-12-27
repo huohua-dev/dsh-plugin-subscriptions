@@ -151,6 +151,7 @@ function buildSampleResponse(): UsageDashboardResponse {
       kimi: { provider: 'kimi', accounts: 0, earlierHistory: false },
       glm: { provider: 'glm', accounts: 0, earlierHistory: false },
       qwen: { provider: 'qwen', accounts: 0, earlierHistory: false },
+      muse: { provider: 'muse', accounts: 0, earlierHistory: false },
     },
     cleared: false,
     trackingStartedAt: now - 180 * dayMs,

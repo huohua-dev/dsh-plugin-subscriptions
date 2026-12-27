@@ -13,7 +13,7 @@
   >=0.2.2-rc.3 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0
   ```
   npm/pnpm 只有在同一 `major.minor.patch` 的比较符带预发布号时才接受预发布版本，所以每条受支持的版本线保留各自的 `-0` 锚点。`@deepseek-ai/cordis` 为 `^4.1.0 || ^4.2.0-0`，`@deepseek-ai/schemastery` 为 `^3.18.5 || ^3.20.0-0`。`test/dsh-compatibility.spec.ts` 按 DSH 的匹配方式校验 engines 范围，并在两种求值模式下校验 peer。
-- **DSH 0.3 说明**：客户端代码运行在 React 19 上（`useRef` 必须传初值）。自 0.2.3-alpha.2 起 `@deepseek-ai/dsh-client-ui-primitives` 是 `immediately` 动态插件包：浏览器里包根与 `/client` 解析到同一个模块表条目，但在 Node 中包根是空的 Host 入口，所以客户端源码通过命名空间导入按名读取宿主 primitives（`hostIcon`、`SettingHelp`），取不到时降级。`test/fixtures/host-primitives-exports.ts` 记录了 0.2.2-rc.2 与 0.3.0-rc.1 的导出集合；客户端读取的值必须两者都有。
+- **DSH 0.3 与 0.4 说明**：客户端代码运行在 React 19 上（`useRef` 必须传初值）。自 0.2.3-alpha.2 起 `@deepseek-ai/dsh-client-ui-primitives` 是 `immediately` 动态插件包：浏览器里包根与 `/client` 解析到同一个模块表条目，但在 Node 中包根是空的 Host 入口，所以客户端源码通过命名空间导入按名读取宿主 primitives（`hostIcon`、`SettingHelp`），取不到时降级。`test/fixtures/host-primitives-exports.ts` 记录了 0.2.2-rc.2、0.3.0-rc.1 与 0.4.0-rc.1 的导出集合；客户端读取的值必须三者都有（0.4 移除了 `CODE_HIGHLIGHT_EXTENSIONS` 与 `languageForPath`，客户端源码没有读取它们）。
 - **宿主挂载元数据**：`package.json` 通过 `dsh.bundle.patch` 指向 `cordis.patch.yml`（实现 Node 端自激活），并通过 `dsh.client`（`platform: "web"`）声明注入 `@deepseek-ai/dsh-client-ui-renderer`、`@deepseek-ai/dsh-client-ui-settings` 与 `@deepseek-ai/dsh-client-locale`。
 
 ## 构建与单元测试

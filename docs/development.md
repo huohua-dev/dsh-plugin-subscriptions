@@ -6,11 +6,11 @@ Build, test, compatibility policy, UI regression verification, release automatio
 
 ## DSH host compatibility and peer-range policy
 
-- **Current dev/test baseline**: `package.json` pins all `@deepseek-ai/dsh-*` devDependencies to `0.3.0-rc.1`, `@deepseek-ai/cordis` to `4.2.0`, `@deepseek-ai/schemastery` to `3.20.0`, and React to `19.3` (`@types/react` `~19.3`), with Node 24 and `pnpm@10.26.2`. `@deepseek-ai/dsh-api-remote-access`, `@deepseek-ai/dsh-api-session-controller` and `@deepseek-ai/dsh-client-store` are type-only devDependencies: the 0.3 client packages publish declarations that reference them without declaring them, and without them the session hooks of the subagent usage badge silently type as `any`.
-- **`engines.dsh` decides host admission** (fork policy since `0.10.1`): `"engines": { "dsh": ">=0.2.2-rc.3 <0.4.0-0" }`. When `engines.dsh` is present DSH checks it alone (with prereleases taking part), so the plugin loads on DSH `0.2.2-rc.3` through every `0.3.x` build, including `0.3.0-rc.1`, and is refused by `0.4`. Raise the upper bound only after checking the next release's upgrade guides and running the tests against it.
+- **Current dev/test baseline**: `package.json` pins all `@deepseek-ai/dsh-*` devDependencies to `0.4.0-rc.1`, `@deepseek-ai/cordis` to `4.3.0`, `@deepseek-ai/schemastery` to `3.21.0`, and React to `19.3` (`@types/react` `~19.3`), with Node 24 and `pnpm@10.26.2`. `@deepseek-ai/dsh-api-remote-access`, `@deepseek-ai/dsh-api-session-controller` and `@deepseek-ai/dsh-client-store` are type-only devDependencies: the client packages publish declarations that reference them without declaring them, and without them the session hooks of the subagent usage badge silently type as `any`.
+- **`engines.dsh` decides host admission** (fork policy since `0.10.1`): `"engines": { "dsh": ">=0.2.2-rc.3 <0.5.0-0" }`. When `engines.dsh` is present DSH checks it alone (with prereleases taking part), so the plugin loads on DSH `0.2.2-rc.3` through every `0.4.x` build, including `0.4.0-rc.1`, and is refused by `0.5`. Raise the upper bound only after checking the next release's upgrade guides and running the tests against it.
 - **Peers repeat the same window for npm/pnpm**: every `@deepseek-ai/dsh-*` peer (`dsh-attachment`, `dsh-home-paths`, `dsh-llm`, `dsh-tools`, `dsh-web`) uses
   ```
-  >=0.2.2-rc.3 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0
+  >=0.2.2-rc.3 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0
   ```
   npm/pnpm skip a prerelease unless a comparator on the same `major.minor.patch` names one, so each supported release line keeps its own `-0` anchor. `@deepseek-ai/cordis` is `^4.1.0 || ^4.2.0-0` and `@deepseek-ai/schemastery` `^3.18.5 || ^3.20.0-0`. `test/dsh-compatibility.spec.ts` checks the engine range under DSH matching and the peers under both evaluators.
 - **DSH 0.3 notes**: client code runs on React 19 (`useRef` takes its initial value). Since 0.2.3-alpha.2 `@deepseek-ai/dsh-client-ui-primitives` is an `immediately` dynamic plugin package: in the browser its root and `/client` resolve to the same module-table entry, but in Node the root is an empty Host entry, so client sources read host primitives through a namespace import by name (`hostIcon`, `SettingHelp`) and degrade when a value is absent. `test/fixtures/host-primitives-exports.ts` records the 0.2.2-rc.2 and 0.3.0-rc.1 export sets; client value reads must exist in both.
@@ -60,7 +60,7 @@ When developing against a linked local checkout in `dsh web`, both frontend and 
 
 Ten standalone browser scripts under `test/*-browser.mjs` bundle React fixtures via the installed `rolldown` package and drive headless Chromium completely offline (no live DSH server, no real accounts or credentials).
 
-DSH 0.3 provides UI components through its browser entry. Unit and browser tests use `test/host-primitives.cjs` to load the published client factories. The installed plugin uses the host module loader.
+DSH 0.4 provides UI components through its browser entry. Unit and browser tests use `test/host-primitives.cjs` to load the published client factories. The installed plugin uses the host module loader.
 
 Point `PLAYWRIGHT_PATH` to a local Playwright package directory (optionally set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to use a custom Chromium binary):
 

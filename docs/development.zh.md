@@ -6,11 +6,11 @@
 
 ## DSH 宿主兼容性与 Peer 依赖范围策略
 
-- **当前开发/测试基线**：`package.json` 将所有 `@deepseek-ai/dsh-*` 的 devDependencies 锁定在 `0.3.0-rc.1`，`@deepseek-ai/cordis` 为 `4.2.0`，`@deepseek-ai/schemastery` 为 `3.20.0`，React 为 `19.3`（`@types/react` `~19.3`），要求 Node 24 与 `pnpm@10.26.2`。`@deepseek-ai/dsh-api-remote-access`、`@deepseek-ai/dsh-api-session-controller` 与 `@deepseek-ai/dsh-client-store` 仅用于类型：0.3 的客户端包在声明文件里引用它们却没有声明依赖，缺了它们子代理用量徽标的会话 hook 会悄悄变成 `any`。
-- **由 `engines.dsh` 决定宿主准入**（自 `0.10.1` 起的 fork 策略）：`"engines": { "dsh": ">=0.2.2-rc.3 <0.4.0-0" }`。声明了 `engines.dsh` 时 DSH 只看它（预发布版本参与匹配），因此插件可在 DSH `0.2.2-rc.3` 至所有 `0.3.x` 构建（含 `0.3.0-rc.1`）上加载，`0.4` 会拒绝。只有在核对下一版升级指南并用它跑过测试后才提高上限。
+- **当前开发/测试基线**：`package.json` 将所有 `@deepseek-ai/dsh-*` 的 devDependencies 锁定在 `0.4.0-rc.1`，`@deepseek-ai/cordis` 为 `4.3.0`，`@deepseek-ai/schemastery` 为 `3.21.0`，React 为 `19.3`（`@types/react` `~19.3`），要求 Node 24 与 `pnpm@10.26.2`。`@deepseek-ai/dsh-api-remote-access`、`@deepseek-ai/dsh-api-session-controller` 与 `@deepseek-ai/dsh-client-store` 仅用于类型：客户端包在声明文件里引用它们却没有声明依赖，缺了它们子代理用量徽标的会话 hook 会悄悄变成 `any`。
+- **由 `engines.dsh` 决定宿主准入**（自 `0.10.1` 起的 fork 策略）：`"engines": { "dsh": ">=0.2.2-rc.3 <0.5.0-0" }`。声明了 `engines.dsh` 时 DSH 只看它（预发布版本参与匹配），因此插件可在 DSH `0.2.2-rc.3` 至所有 `0.4.x` 构建（含 `0.4.0-rc.1`）上加载，`0.5` 会拒绝。只有在核对下一版升级指南并用它跑过测试后才提高上限。
 - **Peer 依赖为 npm/pnpm 重复同一窗口**：全部 `@deepseek-ai/dsh-*` peer（`dsh-attachment`、`dsh-home-paths`、`dsh-llm`、`dsh-tools`、`dsh-web`）统一为
   ```
-  >=0.2.2-rc.3 <0.4.0-0 || >=0.2.3-0 <0.4.0-0 || >=0.3.0-0 <0.4.0-0
+  >=0.2.2-rc.3 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0
   ```
   npm/pnpm 只有在同一 `major.minor.patch` 的比较符带预发布号时才接受预发布版本，所以每条受支持的版本线保留各自的 `-0` 锚点。`@deepseek-ai/cordis` 为 `^4.1.0 || ^4.2.0-0`，`@deepseek-ai/schemastery` 为 `^3.18.5 || ^3.20.0-0`。`test/dsh-compatibility.spec.ts` 按 DSH 的匹配方式校验 engines 范围，并在两种求值模式下校验 peer。
 - **DSH 0.3 说明**：客户端代码运行在 React 19 上（`useRef` 必须传初值）。自 0.2.3-alpha.2 起 `@deepseek-ai/dsh-client-ui-primitives` 是 `immediately` 动态插件包：浏览器里包根与 `/client` 解析到同一个模块表条目，但在 Node 中包根是空的 Host 入口，所以客户端源码通过命名空间导入按名读取宿主 primitives（`hostIcon`、`SettingHelp`），取不到时降级。`test/fixtures/host-primitives-exports.ts` 记录了 0.2.2-rc.2 与 0.3.0-rc.1 的导出集合；客户端读取的值必须两者都有。
@@ -60,7 +60,7 @@ pnpm test           # 重新生成 lib-test/ 并运行测试
 
 `test/*-browser.mjs` 下包含 10 个独立的浏览器回归脚本，直接通过已安装的 `rolldown` 实时打包 React 测试夹具并驱动无头 Chromium，全程离线运行（无需运行中的 DSH 服务，也不依赖真实账号或凭据）。
 
-DSH 0.3 将界面组件放在浏览器入口中。单元测试与浏览器测试通过 `test/host-primitives.cjs` 加载 DSH 发布的组件，插件运行时由宿主提供这些组件。
+DSH 0.4 将界面组件放在浏览器入口中。单元测试与浏览器测试通过 `test/host-primitives.cjs` 加载 DSH 发布的组件，插件运行时由宿主提供这些组件。
 
 通过 `PLAYWRIGHT_PATH` 指向本地 Playwright 包目录（可选设置 `PLAYWRIGHT_CHROMIUM_EXECUTABLE` 指定自定义 Chromium 可执行文件）：
 
